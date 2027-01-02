@@ -2154,13 +2154,11 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
             ),
         );
       }
-      if (investigation && values.writeInvestigation !== false && !investigationCleared) {
-        outcome.investigation.kept = Number(
-          investigation.scope === 'global' ||
-            values.promoteInvestigationGlobal ||
-            !args.detected.kbSyncSkipped,
-        );
-        if (investigation.scope === 'global' || values.promoteInvestigationGlobal) {
+      if (investigation && !investigationCleared) {
+        const promote = values.promoteInvestigationGlobal ?? investigation.scope === 'global';
+        const writeLocal = values.writeInvestigation !== false && !args.detected.kbSyncSkipped;
+        outcome.investigation.kept = Number(promote || writeLocal);
+        if (promote) {
           // Promote as a draft to the cross-repo KB instead of writing it into this
           // repo's knowledge_base/investigations/ (which the local RAG indexes), so
           // the local store stays clean. Facets are left empty — the user scopes the
@@ -2185,7 +2183,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
             ),
           );
           investigationWritten = promo ? `global-kb:${promo.id}` : null;
-        } else if (!args.detected.kbSyncSkipped) {
+        } else if (writeLocal) {
           investigationWritten = await observeCandidateWrite(outcome.investigation.writes, () =>
             writeInvestigation(
               worktreePath,

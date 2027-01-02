@@ -754,6 +754,40 @@ describe('learning filesystem replay', () => {
 
 describe('remaining reconcile outcomes', () => {
   it.each([
+    { form: { promoteInvestigationGlobal: false }, skipped: false, destination: 'local' },
+    { form: {}, skipped: false, destination: 'global' },
+    {
+      form: { writeInvestigation: false, promoteInvestigationGlobal: true },
+      skipped: false,
+      destination: 'global',
+    },
+    {
+      form: { writeInvestigation: false, promoteInvestigationGlobal: false },
+      skipped: false,
+      destination: 'none',
+    },
+    { form: { promoteInvestigationGlobal: false }, skipped: true, destination: 'none' },
+    { form: { promoteInvestigationGlobal: true }, skipped: true, destination: 'global' },
+  ])(
+    'routes a global investigation to $destination with $form and KB sync skipped=$skipped',
+    async ({ form, skipped, destination }) => {
+      const { ctx, args, event } = setup();
+      args.detected.kbSyncSkipped = skipped ? 'root' : null;
+      args.llmOutput = { entries: [], investigation: { ...raw().investigation, scope: 'global' } };
+      args.formValues = form;
+      const result = await phase8LearningStep.apply(ctx, args);
+      const local = KB_DIR + '/investigations/private-investigation.md';
+      expect(io.promote).toHaveBeenCalledTimes(Number(destination === 'global'));
+      expect(io.files.has(local)).toBe(destination === 'local');
+      expect(result.investigationWritten).toBe(
+        destination === 'global' ? 'global-kb:draft-id' : destination === 'local' ? local : null,
+      );
+      const kept = Number(destination !== 'none');
+      expect(event()?.investigation).toMatchObject({ kept, writes: { attempted: kept } });
+    },
+  );
+
+  it.each([
     ['', 1, 0, 0],
     ['# changed\nprivate revision', 0, 1, 1],
   ])(
