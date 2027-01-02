@@ -74,6 +74,7 @@ const net = vi.hoisted(() => ({
   ordering: null as {
     activeTaskId: string;
     activeTask?: {
+      type?: 'plan_build';
       status: string;
       pausedAt?: string | null;
       budgetParkedAt?: string | null;
@@ -593,6 +594,10 @@ it.each([
 
 it.each([
   [{ status: 'running' }, /already running/i],
+  [
+    { type: 'plan_build' as const, status: 'running' },
+    /plan build that includes ordering.*already running/i,
+  ],
   [{ status: 'queued' }, /queued/i],
   [{ status: 'waiting_user' }, /waiting for your input/i],
   [{ status: 'paused' }, /paused/i],

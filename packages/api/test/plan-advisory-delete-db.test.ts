@@ -64,6 +64,7 @@ import {
   type Database,
 } from '@haive/database';
 import { TASK_JOB_NAMES } from '@haive/shared';
+import { refuseReviveBesideLive } from '../src/routes/upgrades.js';
 import { repoRoutes } from '../src/routes/repos.js';
 import { planRoutes } from '../src/routes/plan.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
@@ -212,6 +213,8 @@ describe.skipIf(!url)('plan task creation and deletion on Postgres', () => {
       confirm: 'plan advisory delete',
     });
   const order = () => send('order', 'POST', `/repositories/${repositoryId}/plan/sequence`, {});
+  const build = () =>
+    send('build', 'POST', `/repositories/${repositoryId}/plan/build`, { mode: 'from_repo' });
   const clickAdvisory = () =>
     send(
       'plan advisory click',
@@ -395,6 +398,133 @@ describe.skipIf(!url)('plan task creation and deletion on Postgres', () => {
           activeTask: { status: 'running', [hold]: at.toISOString() },
         },
       });
+    },
+  );
+
+  const failedOrdering = async () => {
+    const [task] = await observer
+      .insert(schema.tasks)
+      .values({
+        userId: USER,
+        repositoryId,
+        type: 'plan_sequence',
+        title: 'failed ordering',
+        status: 'failed',
+      })
+      .returning();
+    return task!;
+  };
+
+  it('refuses revival after an Order that already holds the task key commits', async () => {
+    const old = await failedOrdering();
+    const held = await holdRepositoryRow();
+    const ordering = order();
+    let reviving!: InFlight;
+    try {
+      const waiting = await untilBlocked([held.pid], ordering);
+      if (waiting === 'answered') throw new Error('Order did not wait for the gate.');
+      const run = db.transaction(async (tx) => {
+        await refuseReviveBesideLive(tx, old.id);
+        await tx.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, old.id));
+        return { status: 200, body: { taskId: old.id } };
+      });
+      requests.push(run);
+      const state = { ended: false };
+      const done = settle(run);
+      void done.then(() => (state.ended = true));
+      reviving = { done, state };
+      expect(await untilBlocked([held.pid, waiting.pid], reviving, waiting.pid)).toMatchObject({
+        event: 'advisory',
+      });
+    } finally {
+      held.release();
+      releaseGate = undefined;
+    }
+    const [created, refused] = await Promise.all([ordering.done, reviving.done]);
+    await held.done;
+    expect(created).toMatchObject({ ok: true, value: { status: 201 } });
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { status: 409, code: 'plan_ordering_open' },
+    });
+    expect((await userTasks()).find((task) => task.id === old.id)?.status).toBe('failed');
+    expect(startedTasks()).toHaveLength(1);
+  });
+
+  it('Order waiting for a revival commit returns the revived pass without another START', async () => {
+    const old = await failedOrdering();
+    let release!: () => void;
+    const releasing = new Promise<void>((resolve) => (release = resolve));
+    let markHeld!: (pid: number) => void;
+    const holding = new Promise<number>((resolve) => (markHeld = resolve));
+    const run = db.transaction(async (tx) => {
+      await refuseReviveBesideLive(tx, old.id);
+      await tx.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, old.id));
+      markHeld(await backendPid(tx));
+      await releasing;
+    });
+    requests.push(run);
+    const done = settle(run);
+    releaseGate = release;
+    const pid = await Promise.race([
+      holding,
+      done.then(() => {
+        throw new Error('Revival ended before holding the key.');
+      }),
+    ]);
+    const ordering = order();
+    try {
+      expect(await untilBlocked([pid], ordering)).toMatchObject({ event: 'advisory' });
+    } finally {
+      release();
+      releaseGate = undefined;
+    }
+    expect(await done).toMatchObject({ ok: true });
+    expect(await ordering.done).toMatchObject({
+      ok: true,
+      value: { status: 201, body: { taskId: old.id } },
+    });
+    expect(await userTasks()).toMatchObject([{ id: old.id, status: 'running' }]);
+    expect(startedTasks()).toEqual([]);
+  });
+
+  it.each(['build', 'order'] as const)(
+    'serializes a %s first against the other ordering creator',
+    async (firstKind) => {
+      const held = await holdRepositoryRow();
+      const first = firstKind === 'build' ? build() : order();
+      let second!: InFlight;
+      try {
+        const waiting = await untilBlocked([held.pid], first);
+        if (waiting === 'answered') throw new Error('The creator did not wait for the gate.');
+        second = firstKind === 'build' ? order() : build();
+        expect(await untilBlocked([held.pid, waiting.pid], second, waiting.pid)).toMatchObject({
+          event: 'advisory',
+        });
+      } finally {
+        held.release();
+        releaseGate = undefined;
+      }
+      const [created, contender] = await Promise.all([first.done, second.done]);
+      await held.done;
+      const tasks = await userTasks();
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]).toMatchObject({
+        type: firstKind === 'build' ? 'plan_build' : 'plan_sequence',
+        status: 'queued',
+      });
+      expect(created).toMatchObject({
+        ok: true,
+        value: { status: 201, body: { taskId: tasks[0]!.id } },
+      });
+      expect(contender).toMatchObject({
+        ok: true,
+        value:
+          firstKind === 'build'
+            ? { status: 201, body: { taskId: tasks[0]!.id } }
+            : { status: 409, body: { code: 'plan_ordering_open' } },
+      });
+      expect(startedTasks()).toEqual([tasks[0]!.id]);
     },
   );
 

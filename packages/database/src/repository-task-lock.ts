@@ -108,9 +108,16 @@ export async function liveTaskIdOfType(
   return live?.id ?? null;
 }
 
+const PLAN_ORDERING_TASK_TYPES = ['plan_sequence', 'plan_build'] as const;
+
+export function isPlanOrderingTask(type: string): boolean {
+  return PLAN_ORDERING_TASK_TYPES.some((candidate) => candidate === type);
+}
+
 /** The ordering reservation shared by creation, overview and revival.
  * Call under lockRepositoryTasksKey when the result admits a task, retaining the
- * key until its open status commits. Holds still own their reservation. */
+ * key until its open status commits. Holds still own their reservation. A plan
+ * build reserves its eventual sequencing step from creation through completion. */
 export function findOpenPlanSequence(
   db: Pick<Database, 'query'>,
   repositoryId: string,
@@ -119,11 +126,18 @@ export function findOpenPlanSequence(
   return db.query.tasks.findFirst({
     where: and(
       eq(schema.tasks.repositoryId, repositoryId),
-      eq(schema.tasks.type, 'plan_sequence'),
+      inArray(schema.tasks.type, [...PLAN_ORDERING_TASK_TYPES]),
       inArray(schema.tasks.status, [...LIVE_TASK_STATUSES]),
       ...(excludeTaskId ? [ne(schema.tasks.id, excludeTaskId)] : []),
     ),
-    columns: { id: true, status: true, pausedAt: true, budgetParkedAt: true, deadAt: true },
+    columns: {
+      id: true,
+      type: true,
+      status: true,
+      pausedAt: true,
+      budgetParkedAt: true,
+      deadAt: true,
+    },
   });
 }
 
@@ -194,7 +208,7 @@ export async function checkRevive(
       .from(schema.repositories)
       .where(eq(schema.repositories.id, row.repositoryId));
     if (!repo) return { task: row, refusal: { reason: 'no-repository' } };
-    if (row.type === 'plan_sequence') {
+    if (isPlanOrderingTask(row.type)) {
       const other = await findOpenPlanSequence(tx, row.repositoryId, taskId);
       if (other) return { task: row, refusal: { reason: 'live-plan-sequence', taskId: other.id } };
     }

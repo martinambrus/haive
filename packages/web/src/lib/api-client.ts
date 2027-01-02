@@ -1961,6 +1961,7 @@ export interface PlanOrderingProgress {
   activeTaskId: string | null;
   /** Structural state of the reservation. Absent on older API responses. */
   activeTask?: {
+    type?: WorkflowType;
     status: TaskStatus | 'paused';
     pausedAt?: string | null;
     budgetParkedAt?: string | null;

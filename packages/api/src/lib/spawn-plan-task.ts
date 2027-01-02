@@ -2,6 +2,8 @@ import { taskBudgetSnapshot } from './task-budget.js';
 import {
   TASK_START_LOCK_TIMEOUT_MS,
   lockRepositoryTasksKey,
+  findOpenPlanSequence,
+  isPlanOrderingTask,
   schema,
   type DbTx,
 } from '@haive/database';
@@ -53,6 +55,16 @@ export async function spawnPlanTask(args: {
       () => lockRepositoryTasksKey(tx, args.repositoryId),
       TASK_START_LOCK_TIMEOUT_MS,
     );
+    if (isPlanOrderingTask(args.type)) {
+      const existing = await findOpenPlanSequence(tx, args.repositoryId);
+      if (existing) {
+        throw new HttpError(
+          409,
+          `Another plan build or ordering pass is open (task ${existing.id}). Finish or cancel it before starting another.`,
+          'plan_ordering_open',
+        );
+      }
+    }
     const { runListSnapshot, customSteps, dataEdgePlan, executionContract } =
       await definitionForCreate(tx, args.type, {
         generic: false,

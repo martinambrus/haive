@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { db, tx, taskQueue, order, inserted } = vi.hoisted(() => {
+const { db, tx, taskQueue, order, inserted, active } = vi.hoisted(() => {
+  const active = { value: undefined as { id: string } | undefined };
   const order: string[] = [];
   const inserted: Record<string, unknown>[] = [];
   const tx = {
+    query: { tasks: { findFirst: async () => active.value } },
     execute: async (query: { queryChunks: unknown[] }) => {
       const head = (query.queryChunks[0] as { value: string[] }).value.join('');
       order.push(
@@ -49,7 +51,7 @@ const { db, tx, taskQueue, order, inserted } = vi.hoisted(() => {
       order.push('enqueue');
     }),
   };
-  return { db, tx, taskQueue, order, inserted };
+  return { db, tx, taskQueue, order, inserted, active };
 });
 
 vi.mock('../src/db.js', () => ({ getDb: () => db }));
@@ -70,6 +72,7 @@ const BOUNDED_FENCE = ['execute', FENCE, 'execute'];
 const BOUNDED_QUEUE = ['execute', 'queued', 'execute'];
 
 beforeEach(() => {
+  active.value = undefined;
   vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
 });
 
@@ -277,4 +280,29 @@ describe('spawnPlanTask CLI choice', () => {
     await spawnPlanTask({ ...base, ignoreSavedStepClis: true });
     expect(inserted[0]).toMatchObject({ cliProviderId: 'provider-1', ignoreSavedStepClis: true });
   });
+});
+
+describe('plan ordering reservations at creation', () => {
+  it.each(['plan_build', 'plan_sequence'] as const)(
+    'refuses a second %s under the task key before inserting or queueing',
+    async (type) => {
+      order.length = 0;
+      inserted.length = 0;
+      taskQueue.add.mockClear();
+      active.value = { id: 'existing-ordering' };
+      await expect(
+        spawnPlanTask({
+          userId: 'u1',
+          repositoryId: 'r1',
+          type,
+          title: 'second pass',
+          metadata: {},
+          cliProviderId: null,
+        }),
+      ).rejects.toMatchObject({ status: 409, code: 'plan_ordering_open' });
+      expect(order).toEqual([...BOUNDED_FENCE, ...BOUNDED_LOCK]);
+      expect(inserted).toEqual([]);
+      expect(taskQueue.add).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -149,7 +149,7 @@ describe.skipIf(!url)('ordering revival admission, on Postgres', () => {
     await db.$client.end({ timeout: 5 });
   });
 
-  async function seed() {
+  async function seed(type = 'plan_sequence') {
     const [repo] = await db
       .insert(schema.repositories)
       .values({
@@ -163,7 +163,7 @@ describe.skipIf(!url)('ordering revival admission, on Postgres', () => {
       .values({
         userId,
         repositoryId: repo!.id,
-        type: 'plan_sequence',
+        type,
         title: 'old ordering',
         status: 'failed',
       })
@@ -217,6 +217,28 @@ describe.skipIf(!url)('ordering revival admission, on Postgres', () => {
       ),
     );
     expect(results.sort()).toEqual(['live-plan-sequence', 'revived']);
+  });
+
+  it.each([
+    ['plan_build', 'plan_sequence'],
+    ['plan_sequence', 'plan_build'],
+    ['plan_build', 'plan_build'],
+  ])('refuses a failed %s revival beside an open %s', async (type, otherType) => {
+    const { repositoryId, taskId } = await seed(type);
+    const [other] = await db
+      .insert(schema.tasks)
+      .values({
+        userId,
+        repositoryId,
+        type: otherType,
+        title: 'other ordering',
+        status: 'running',
+        currentStepId: otherType === 'plan_build' ? '03-plan-sequence' : '00-plan-sequence',
+      })
+      .returning();
+    expect(await db.transaction((tx) => checkRevive(tx, taskId))).toMatchObject({
+      refusal: { reason: 'live-plan-sequence', taskId: other!.id },
+    });
   });
 
   it('allows revival when other passes ended or belong to a different repository', async () => {

@@ -327,6 +327,8 @@ describe.skipIf(!url)('deferred attachments through real Postgres routes', () =>
       const legacy = await create(plan, undefined);
       expect(await row(legacy)).toMatchObject({ expectedAttachmentCount: null, status: 'created' });
       expect((await post(`/tasks/${legacy}/action`, { action: 'start' })).status).toBe(200);
+      // A plan build reserves ordering until it ends; the second create tests upload defaults.
+      await db.update(schema.tasks).set({ status: 'completed' }).where(eq(schema.tasks.id, legacy));
       const immediate = await create(plan, 5, false);
       expect(await row(immediate)).toMatchObject({
         expectedAttachmentCount: null,
