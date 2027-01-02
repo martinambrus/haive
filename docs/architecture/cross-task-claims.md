@@ -4,8 +4,8 @@ Slice 1 of [the plan](../plans/cross-task-claims.md): claims, the overlap check 
 read-only. Slice 2 (partial park) is built behind `CROSS_TASK_PARK_ENABLED` (default off, switched on
 the admin card): with it on, a DAG runs the issues whose files are free and parks for the rest
 ("Partial DAG execution"), and a single-agent plan parks whole before `07` ("Single-agent park"). Slice 3
-tells a holder what later tasks changed and flags new shared files ("Holder awareness"). Slices 4 and 5
-(facts, requests) are not built.
+tells a holder what later tasks changed and flags new shared files ("Holder awareness"). Slice 4
+facts and history are built. Its announcements and slice 5 (requests) are still pending.
 
 ## The claim
 
