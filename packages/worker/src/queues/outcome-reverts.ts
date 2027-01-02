@@ -374,7 +374,9 @@ async function scan(
           continue;
         }
         const forward = await patchId(git, sha, false);
-        if (!forward || !(await coversTask(git, target, forward))) {
+        // A recorded observation was written only after coverage passed. Proving it again
+        // can need the task's own commit, which a squash landing leaves unreachable.
+        if (!forward || (!previous && !(await coversTask(git, target, forward)))) {
           log.debug({ taskId, sha }, 'Landing does not establish coverage of the whole task');
           continue;
         }

@@ -560,7 +560,10 @@ keep older commits beyond the repository's share of the budget.
 The landing's first-parent diff must cover every recorded task path (the reviewed paths for
 Run app). An empty list or a gate 3 list at the 200-path cap cannot establish coverage. Only
 a merge can proceed without a path record. A fast-forward can land a merge of the base into
-the task branch, whose first-parent diff shows the base changes.
+the task branch, whose first-parent diff shows the base changes. The gate 3 list is the union of
+every round's commits, not the net change, so a file one round edits and a later round restores
+stays listed and is absent from the landing: such a task is not observed, and neither is one
+whose list reached the cap.
 
 For a task with multiple recorded gate 3 commits or a DAG plan, a single-parent landing must
 also differ in patch id from the task's last recorded commit. The worker skips an identical
@@ -573,7 +576,8 @@ the outcome undecided. Commit subjects and clock order play no part.
 
 An inverse writes `outcome.reverted` with the landed and reverting SHAs and the reverting
 commit's date. Subsequent sweeps check only commits after the recorded match. A forward match
-supersedes a recorded revert with `outcome.reapplied`. Each successor names the event it replaces
+supersedes a recorded revert with `outcome.reapplied`; coverage is not proved again, since the
+first event was written only after it passed. Each successor names the event it replaces
 and has a deterministic id derived from it. Statistics and step 11 ignore superseded events,
 even when the successor falls outside the statistics window.
 

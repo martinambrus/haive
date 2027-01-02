@@ -462,6 +462,35 @@ it('supersedes earlier observations across sweeps, including another revert at t
   }
 });
 
+it('records a re-apply of a recorded revert without proving coverage again', async () => {
+  const local = await checkoutAt(undone);
+  try {
+    const { events, pushes, run, writes } = fixture(true, local);
+    pushes.length = 0;
+    await run();
+    const before = writes.size;
+    expect([...writes.values()].some((w) => w.eventType === 'outcome.reverted')).toBe(true);
+    // The first event was written only after coverage passed. A later sweep that can no
+    // longer prove it (the task commit is gone after a squash) must still see the re-apply.
+    for (const event of events)
+      Object.assign(event, {
+        changedPaths: ['absent'],
+        compareTip: true,
+        commitSha: 'f'.repeat(40),
+      });
+    execFileSync('git', ['update-ref', 'refs/remotes/origin/trunk', reapplied], { cwd: local });
+    await run();
+    await run();
+    expect(writes.size).toBeGreaterThan(before);
+    expect([...writes.values()].at(-1)).toMatchObject({
+      eventType: 'outcome.reapplied',
+      payload: { landedSha: merge, reapplyingSha: reapplied },
+    });
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
+});
+
 it.each([
   ['indent', 0],
   ['dedent', 1],
