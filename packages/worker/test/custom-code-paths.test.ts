@@ -1,12 +1,25 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   detectPathsForTest,
   detectStackForTest,
 } from '../src/step-engine/steps/onboarding/01-env-detect.js';
 import { repoOwnRef } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
+
+const probe = vi.hoisted(() => ({ leaf: '', error: new Error() }));
+
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>();
+  return {
+    ...real,
+    lstat: async (...args: Parameters<typeof real.lstat>) => {
+      if (path.basename(String(args[0])) === probe.leaf) throw probe.error;
+      return real.lstat(...args);
+    },
+  };
+});
 
 // MEASURED across nine onboarding runs of one Drupal 7 repo — identical on claude-code,
 // codex sol, codex astra, grok, glm and muse, because this value never reaches a model:
@@ -20,6 +33,7 @@ beforeEach(async () => {
   repo = await mkdtemp(path.join(os.tmpdir(), 'haive-custompaths-'));
 });
 afterEach(async () => {
+  probe.leaf = '';
   await rm(repo, { recursive: true, force: true }).catch(() => {});
 });
 
@@ -43,6 +57,24 @@ describe('detectPaths: customCodePaths are checked against the tree', () => {
 describe('repoOwnRef: an include that matches nothing is no include at all', () => {
   const detect = (include: string[]) =>
     ({ customCode: { include, exclude: ['includes/', 'modules/'] } }) as never;
+
+  it.each(['src', 'app.php'])('blocks promotion on EIO probing %s', async (leaf) => {
+    // A surviving include would hide the citation if the other prefix read as absent.
+    await mkdir(path.join(repo, 'lib'));
+    await mkdir(path.join(repo, 'src'));
+    await writeFile(path.join(repo, 'src/app.php'), 'x');
+    probe.leaf = leaf;
+    probe.error = Object.assign(new Error('probe failed'), { code: 'EIO' });
+    await expect(repoOwnRef('', ['src/app.php'], detect(['lib/', 'src/']), repo)).rejects.toBe(
+      probe.error,
+    );
+  });
+
+  it('ignores overlong names in either probe and still checks later citations', async () => {
+    const long = 'a'.repeat(256);
+    await writeFile(path.join(repo, 'app.php'), 'x');
+    expect(await repoOwnRef('', [long, 'app.php'], detect([long]), repo)).toBe('app.php');
+  });
 
   it('falls back to the heuristic when the stored include exists nowhere', async () => {
     // The persisted-payload case: a detect output written before the filter existed still

@@ -1032,6 +1032,19 @@ export function hasInstalledVersionAnchor(
   );
 }
 
+async function probeCitationPath(repoPath: string, rel: string) {
+  try {
+    return await lstatNoFollow(repoPath, rel, { strict: true });
+  } catch (err) {
+    // A proved refusal or an impossible filename cannot cite repository code.
+    // Failed verification and I/O errors leave the citation unresolved.
+    if (isPathContainmentError(err) && err.reason !== 'unverifiable') return null;
+    if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'ENAMETOOLONG')
+      return null;
+    throw err;
+  }
+}
+
 /** First cited or sourced path that points at THIS repo's own custom code and
  *  exists on disk. Non-null → the knowledge depends on repo-private code, so it is
  *  not a portable house standard. No custom-code prefixes known → never fires. */
@@ -1048,7 +1061,7 @@ export async function repoOwnRef(
   // way rather than letting it veto every path and silently disable this guard.
   const usableInclude: string[] = [];
   for (const prefix of include) {
-    if ((await lstatNoFollow(repoPath, prefix)) !== null) usableInclude.push(prefix);
+    if ((await probeCitationPath(repoPath, prefix)) !== null) usableInclude.push(prefix);
   }
   const candidates = [
     ...extractCitedPaths(sectionsText),
@@ -1062,12 +1075,7 @@ export async function repoOwnRef(
     // `rel` here is MODEL-SUPPLIED (a cited path or a declared source file), so this is the one
     // probe in the file an agent chooses the argument for: a real file only, never a link.
     if (!repoOwn) continue;
-    try {
-      if ((await lstatNoFollow(repoPath, rel))?.kind === 'file') return rel;
-    } catch (err) {
-      // Not a plain relative path, so not this repository's own code.
-      if (!isPathContainmentError(err)) throw err;
-    }
+    if ((await probeCitationPath(repoPath, rel))?.kind === 'file') return rel;
   }
   return null;
 }
