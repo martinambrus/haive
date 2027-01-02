@@ -135,6 +135,7 @@ describe.skipIf(!url)('root checkout holders and refresh ownership', () => {
     ['legacy directory collision', null, 'done', 'feature-x', true],
     ['empty column', '', 'done', 'feature/x', true],
     ['column overrides legacy', 'other', 'done', 'feature/x', false],
+    ['column directory collision', 'feature-x', 'done', 'other', true],
     ['latest skipped', null, 'skipped', 'feature/x', false],
     ['latest reset', null, 'pending', null, false],
     ['latest moved', null, 'done', 'other', false],
