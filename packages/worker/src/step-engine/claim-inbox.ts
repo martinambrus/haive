@@ -109,8 +109,17 @@ export function currentNotice(row: InboxRow): InboxNotice | PromptClosure {
   // An equal title alone does not establish a component match. The publication stored parallel id/name arrays.
   const data = event.data as { componentIds?: string[]; components?: string[] };
   const ids = new Set(claim.ids.map(canonicalUuid));
+  // A delivery stores names only. When two announced ids share a title, the name cannot say which
+  // one matched, so it qualifies only while the receiver still claims every id that carries it.
+  const carriers = new Map<string | undefined, string[]>();
+  data.componentIds?.forEach((id, index) => {
+    const name = data.components?.[index];
+    carriers.set(name, [...(carriers.get(name) ?? []), id]);
+  });
   const names = new Set(
-    data.componentIds?.flatMap((id, index) => (ids.has(id) ? [data.components?.[index]] : [])),
+    [...carriers].flatMap(([name, carrying]) =>
+      carrying.every((id) => ids.has(id)) ? [name] : [],
+    ),
   );
   const components = view.components.filter((name) => names.has(name));
   if (!paths.length && !components.length) return 'no_match';

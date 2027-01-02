@@ -567,8 +567,9 @@ The overview and publication section describe PR 3. In PR 4a admission commits t
 `prompt_pending`, so a publisher crash needs no second call. The receiver's next fresh
 ordinary workflow prompt takes up to four whole notices in address order, 8 KiB including
 separators. The 4 KiB per notice includes the fixed legend and fence. Only the original
-matched subjects still in scope are eligible. Both tasks must still share the original
-owner for the summary to appear.
+matched subjects still in scope are eligible. A delivery stores component names only, so a
+title two announced components share qualifies only while the receiver claims every id
+that carries it. Both tasks must still share the original owner for the summary to appear.
 
 After template identity extraction, the runner adds the notices before provider packing.
 A budget refusal retries without them. The owned invocation insert reserves the addresses,

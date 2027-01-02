@@ -104,6 +104,17 @@ it('rechecks the original owner, exact matched subjects and component ids', () =
   expect(project()).toMatchObject({ text: expect.stringContaining('Orders') });
 });
 
+it('matches a title shared by two announced components only while every id with it is claimed', () => {
+  const { row, project } = fixture();
+  // A delivery stores names only, so it cannot say which of two equal titles matched.
+  row.event.data = { componentIds: ['red', 'green'], components: ['Orders', 'Orders'] };
+  row.claim.expected = [];
+  row.claim.ids = ['green'];
+  expect(project()).toBe('no_match');
+  row.claim.ids = ['red', 'green'];
+  expect(project()).toMatchObject({ text: expect.stringContaining('Orders') });
+});
+
 it.each(['owner', 'disabled', 'outage', 'scope', 'tenure', 'epoch'])(
   'rejects a stale receipt at launch after %s changes',
   async (reason) => {
