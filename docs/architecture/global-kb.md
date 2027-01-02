@@ -37,6 +37,12 @@ and only when the name is the repository's own: a generic name, a public technol
 `drupal`, `redis`) or a value of the promotion's scope is left alone, since a repository named
 laravel still writes articles about Laravel. A promoted investigation has no scope to tell its
 subject from the project's name, so it is not scrubbed; the person scopes it before activating.
+Step 11 promotes an investigation only when its box is ticked (`promoteInvestigationGlobal`),
+whatever scope the model proposed and whether or not the local write is kept; a form older than
+the box, with no value, falls back to the model's scope. A new promoted draft may carry
+`motivation`, the optional incident ids of [Learning reconcile](learning-reconcile.md), in a
+nullable column `ensureGlobalKbSchema` adds last. It is never part of article content,
+embeddings or approval tokens, and every api reply strips it (`withSourceTaskStatus`).
 Activating a draft that supersedes an entry
 archives that entry, so a draft that states no description of its own takes the entry's when it is
 written, by the enrich task or a promotion, and `09_6_4` gives it again whether or not its merge
