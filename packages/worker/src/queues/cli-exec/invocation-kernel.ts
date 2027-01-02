@@ -98,7 +98,23 @@ export async function executePreparedInvocation(
  *  the body returns. An unstamped invocation's outcome object is untouched. */
 async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcome> {
   const holder: { record?: TransportPolicyRecord } = {};
+  // The token prelude can write stdin even for argv delivery. Classify by the actual
+  // prompt transport, including the recursive Codex exec fallback.
+  const argv =
+    !input.spec.codexAppServer && !input.spec.stdinInitial && input.spec.stdinPrompt === undefined;
+  let observed = false;
+  const handoff = input.promptHandoff;
+  if (handoff)
+    input = {
+      ...input,
+      promptHandoff: (kind) => {
+        if (observed) return;
+        observed = true;
+        handoff(kind);
+      },
+    };
   const outcome = await executeKernelBody(input, holder);
+  if (argv && outcome.exitCode === 0 && !outcome.errorMessage) input.promptHandoff?.('completed');
   return holder.record ? { ...outcome, transportPolicy: holder.record } : outcome;
 }
 
@@ -199,7 +215,15 @@ async function executeKernelBody(
   // as a dedicated `text` frame so the terminal viewer's Clean tab can render
   // readable output instead of the raw NDJSON. Live runs only (needs an
   // invocation stream); replay reuses the persisted rawOutput.
+  const argvResponse =
+    !mergedSpec.codexAppServer &&
+    !mergedSpec.stdinInitial &&
+    mergedSpec.stdinPrompt === undefined &&
+    input.promptHandoff
+      ? () => input.promptHandoff?.('provider-response')
+      : undefined;
   const onProseText = (text: string) => {
+    if (text) argvResponse?.();
     cleanBuf.pushModel(text);
     void sinks.chunk('text', text);
   };
@@ -228,7 +252,10 @@ async function executeKernelBody(
         // and the app-server exits on EOF.
         onTurnCompleted: finishInput,
         onTurnSent: sinks.turnSent,
-        onTurnAccepted: sinks.turnAccepted,
+        onTurnAccepted: () => {
+          sinks.turnAccepted?.();
+          input.promptHandoff?.('turn-accepted');
+        },
         onMcpStartupFailed: sinks.mcpStartFailed,
         onModel: sinks.model,
         onSteerConsumed: (steerId) => {
@@ -304,20 +331,23 @@ async function executeKernelBody(
     undefined,
     {
       provider: mergedSpec.streamJsonProvider,
+      onResponse: argvResponse,
       onTurnEnd: runtime.input.onResult || steer ? finishInput : undefined,
       onModel: sinks.model,
     },
   );
   // JSONL collectors share live prose and usage plumbing; each owns its terminal contract.
   const codexCollector =
-    outputFormat === 'codex-jsonl' ? createCodexJsonlCollector(onProseText, toolUsage) : null;
+    outputFormat === 'codex-jsonl'
+      ? createCodexJsonlCollector(onProseText, toolUsage, argvResponse)
+      : null;
   const museCollector =
     outputFormat === 'muse-code-jsonl' ? createMuseCodeCollector(onProseText) : null;
   const jsonlCollector =
     museCollector ??
     codexCollector ??
     (outputFormat === 'antigravity-stream-json'
-      ? createAntigravityStreamCollector(onProseText, toolUsage)
+      ? createAntigravityStreamCollector(onProseText, toolUsage, argvResponse)
       : null);
   const jsonlCliName = museCollector
     ? 'muse-code'
@@ -379,6 +409,16 @@ async function executeKernelBody(
       mergedSpec,
       {
         timeoutMs,
+        ...(input.beforePromptStart ? { beforePromptStart: input.beforePromptStart } : {}),
+        ...(input.promptHandoff &&
+        !appServer &&
+        (mergedSpec.stdinInitial || mergedSpec.stdinPrompt !== undefined)
+          ? {
+              onLifecycle(event) {
+                if (event.type === 'stdin-written') input.promptHandoff?.('stdin-written');
+              },
+            }
+          : {}),
         onStdoutChunk: wrapRaw('stdout', (chunk: string) => {
           streamBuf.push(chunk);
           if (appServer) appServer.onChunk(chunk);
@@ -433,6 +473,7 @@ async function executeKernelBody(
       }
     }
   }
+  if (!appServer && result.exitCode === DOCKER_RUN_FAILED_EXIT) input.promptNotSent?.();
   if (result.transportPolicy) holder.record = result.transportPolicy;
   // Explicit null means whole-log extraction was incomplete: do not fall back to a partial tail.
   const identityLog =
@@ -559,6 +600,7 @@ async function executeKernelBody(
       };
     }
 
+    if (containerNeverStarted || isPreTurnFailure(failure)) input.promptNotSent?.();
     const text = appServer.getResult();
     const turnStatus = appServer.getTurnStatus();
     const turnError = appServer.getTurnError();
@@ -845,6 +887,7 @@ async function executeKernelBody(
     // ignored flag, crash output) falls through to the legacy plain return.
     const extracted = extractGeminiJsonOutput(result.stdout);
     if (extracted) {
+      if (extracted.responseText) argvResponse?.();
       for (const model of extracted.models)
         sinks.model?.({ channel: 'used', model, source: 'gemini-stats' });
       return {

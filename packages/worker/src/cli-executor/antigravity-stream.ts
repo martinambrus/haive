@@ -62,6 +62,7 @@ function usageFrom(raw: unknown): CliTokenUsage | null {
 export function createAntigravityStreamCollector(
   onText?: (text: string) => void,
   toolUsage: ToolUsageTally = createToolUsageTally({ workdir: null }),
+  onResponse?: () => void,
 ): AntigravityStreamCollector {
   let buffer = '';
   let eventCount = 0;
@@ -96,6 +97,7 @@ export function createAntigravityStreamCollector(
       if (step && !response) {
         const request = usageFrom(step.usage);
         if (request) {
+          onResponse?.();
           const prompt = request.inputTokens + (request.cacheReadTokens ?? 0);
           peakPrompt = Math.max(peakPrompt, prompt);
           const summed = sumTokenUsage(usage, request);
@@ -109,6 +111,7 @@ export function createAntigravityStreamCollector(
       const r = event.result as Record<string, unknown> | undefined;
       if (!r) return;
       const total = usageFrom(r.usage);
+      if (total || (typeof r.response === 'string' && r.response)) onResponse?.();
       if (total) usage = peakPrompt > 0 ? { ...total, peakPromptTokens: peakPrompt } : total;
       // ERROR with an empty response is how agy reports a refusal it exits 0
       // for — the case its --log-file capture exists to catch. Here it is a

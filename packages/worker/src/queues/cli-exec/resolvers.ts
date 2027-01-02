@@ -495,7 +495,7 @@ export async function resolveMcpExtraFiles(
           ),
       },
     );
-  } else if (invocation?.claimContext) {
+  } else if (invocation?.claimContext?.canSend) {
     log.warn(
       { taskId, taskStepId: run?.taskStepId, cliInvocationId: run?.invocationId },
       'claims MCP mount refused',

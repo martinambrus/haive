@@ -343,6 +343,7 @@ async function production(
   status: string[],
   policy?: 'allow' | 'forbid',
   softTimeout = false,
+  promptHandoff?: (kind: string) => void,
 ) {
   const args: Parameters<typeof executeCliSpec> = [
     spec,
@@ -365,7 +366,8 @@ async function production(
     softTimeout,
     null,
   ];
-  if (policy !== undefined) args.push(undefined, { fallbackPolicy: policy } as never);
+  if (policy !== undefined || promptHandoff)
+    args.push(undefined, { fallbackPolicy: policy, promptHandoff });
   return executeCliSpec(...args);
 }
 beforeEach(() => {
@@ -640,3 +642,54 @@ describe('new execution seams', () => {
     expect(outcome.errorMessage).toContain('codex app-server transport failed');
   });
 });
+
+it.each(['stdin-written', 'turn-accepted', 'provider-response', 'completed', 'none'])(
+  'reports prompt handoff from %s only',
+  async (kind) => {
+    const seen = vi.fn();
+    const spec =
+      kind === 'turn-accepted'
+        ? appSpec()
+        : { ...cases[0]!.spec, ...(kind === 'stdin-written' ? { stdinPrompt: 'hello' } : {}) };
+    boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+      s.onStderrChunk?.('diagnostic');
+      expect(seen).not.toHaveBeenCalled();
+      if (kind === 'turn-accepted') return appRun(s, []);
+      if (kind === 'stdin-written') s.onLifecycle?.({ type: 'stdin-written' });
+      const output = kind === 'provider-response' ? jsonl(assistant) : '';
+      s.onStdoutChunk?.(output);
+      return result(output, kind === 'completed' ? 0 : 1);
+    });
+    if (kind === 'completed') spec.outputFormat = undefined;
+    await production(spec, [], [], 'forbid', false, seen);
+    expect(seen.mock.calls).toEqual(kind === 'none' ? [] : [[kind]]);
+  },
+);
+
+it.each([
+  ['codex-jsonl', { type: 'item.completed', item: { type: 'command_execution' } }],
+  [
+    'antigravity-stream-json',
+    { event: 'step_update', step_update: { usage: { input_tokens: 100, output_tokens: 1 } } },
+  ],
+  ['gemini-json', { response: 'returned answer', stats: { models: {} } }],
+] as const)(
+  'uses the first structured %s response even if the run later fails',
+  async (outputFormat, event) => {
+    const seen = vi.fn();
+    boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+      const output = jsonl(event);
+      s.onStdoutChunk?.(output);
+      return result(output, 1);
+    });
+    await production(
+      { command: 'cli', args: ['prompt'], env: {}, outputFormat },
+      [],
+      [],
+      'forbid',
+      false,
+      seen,
+    );
+    expect(seen.mock.calls).toEqual([['provider-response']]);
+  },
+);

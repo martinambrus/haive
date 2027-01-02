@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ClaudeCodeAdapter } from '../src/cli-adapters/claude-code.js';
-import { ProviderBuildError } from '../src/cli-adapters/prompt-delivery.js';
+import { ProviderBuildError, PromptTooLargeError } from '../src/cli-adapters/prompt-delivery.js';
 import { CliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 import { resolveDispatch } from '../src/orchestrator/dispatcher.js';
@@ -114,4 +114,26 @@ describe('a provider that cannot build a command', () => {
     }
     expect(() => dispatch([ollama, claude], null, new ThrowingRegistry())).toThrow(TypeError);
   });
+});
+
+it('lets the ordinary runner remove the advisory before changing provider', () => {
+  class OverBudget extends ClaudeCodeAdapter {
+    override buildCliInvocation(): never {
+      throw new PromptTooLargeError('test', 10);
+    }
+  }
+  class Registry extends CliAdapterRegistry {
+    override get(name: Parameters<CliAdapterRegistry['get']>[0]) {
+      return name === 'ollama' ? new OverBudget() : super.get(name);
+    }
+  }
+  expect(() =>
+    resolveDispatch({
+      providers: [ollama, claude],
+      input: { kind: 'prompt', prompt: 'base with notice', capabilities: [] },
+      invokeOpts: {},
+      registry: new Registry(),
+      hasClaimNotices: true,
+    }),
+  ).toThrow(PromptTooLargeError);
 });

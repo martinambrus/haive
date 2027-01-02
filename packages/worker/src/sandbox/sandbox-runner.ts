@@ -646,6 +646,7 @@ export async function runInSandbox(
         tokenLine && !spec.interactive ? tokenLine + (spec.stdinPrompt ?? '') : spec.stdinPrompt,
       onStdinWritable: spec.onStdinWritable,
       guardCreate: spec.createFence,
+      beforePromptStart: spec.beforePromptStart,
     });
     if (resources && result.cleanup) {
       await runOwnedHook(() => resources.containers.cleaned(result.cleanup!));

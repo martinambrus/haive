@@ -207,13 +207,19 @@ export async function assertOwnsStep(db: Database | DbHandle, id: string): Promi
   if (!(await lockOwnedStep(db, id))) throw new StepSupersededError(id);
 }
 
+export type RunGuard = (
+  tx: DbHandle,
+  run: typeof schema.cliInvocations.$inferSelect,
+) => Promise<void>;
+
 /** Record a run for a pass's own row, only while the row is still the pass's own. The insert goes
  *  before the lock, as a Retry takes runs before steps: it can wait on a run the Retry supersedes. */
 export async function insertOwnedRun(
   db: Database | DbHandle,
   stepRowId: string,
   values: typeof schema.cliInvocations.$inferInsert,
-  guard?: (tx: DbHandle, run: typeof schema.cliInvocations.$inferSelect) => Promise<void>,
+  guard?: RunGuard,
+  afterOwnership?: RunGuard,
 ): Promise<typeof schema.cliInvocations.$inferSelect> {
   return db.transaction(async (tx) => {
     const [run] = await tx
@@ -223,6 +229,7 @@ export async function insertOwnedRun(
     if (!run) throw new Error(`failed to insert a cli_invocations row for task step ${stepRowId}`);
     if (guard) await guard(tx, run);
     else await assertOwnsStep(tx, stepRowId);
+    await afterOwnership?.(tx, run);
     return run;
   });
 }

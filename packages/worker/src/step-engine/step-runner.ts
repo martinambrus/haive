@@ -1,5 +1,13 @@
 import { unknownDelivery } from '@haive/shared/delivered-size';
 import { preparedDelivery } from './steps/workflow/_change-size.js';
+import {
+  ClaimReservationMiss,
+  peekClaimInbox,
+  reserveClaimNotices,
+  promptReceipt,
+  returnUnstartedNotices,
+} from './claim-inbox.js';
+import { PromptTooLargeError } from '../cli-adapters/prompt-delivery.js';
 import { claimDispatch, codingSeat } from './claim-dispatch.js';
 import { DagDispatchHookError } from './dag-dispatch-hook-error.js';
 import { KnowledgeCommitRefusedError, KnowledgeRevertError } from './steps/workflow/_kb-commit.js';
@@ -235,6 +243,7 @@ import {
   taskWriteTarget,
   assertOwnsStep,
   insertOwnedRun,
+  type RunGuard,
   openPendingStep,
   bindStepPass,
   runFencedPass,
@@ -811,8 +820,10 @@ async function insertDispatchRun(
   stepRowId: string,
   stamp: DispatchStamp,
   values: typeof schema.cliInvocations.$inferInsert,
+  afterOwnership?: RunGuard,
 ): Promise<typeof schema.cliInvocations.$inferSelect | { failure: string }> {
-  if (stamp.bindings.length === 0) return insertOwnedRun(db, stepRowId, values);
+  if (stamp.bindings.length === 0)
+    return insertOwnedRun(db, stepRowId, values, undefined, afterOwnership);
   if (stamp.fixed) {
     const run = await insertFixedStampedRun(
       db,
@@ -820,6 +831,7 @@ async function insertDispatchRun(
       stepRowId,
       values,
       stamp.fixed.integrations ?? [],
+      afterOwnership,
     );
     if ('failure' in run) throw new IntegrationBlockedError(run.blocked);
     return run;
@@ -831,6 +843,7 @@ async function insertDispatchRun(
     values,
     stamp.admittedRequirements ?? stamp.requirements,
     stamp.named,
+    afterOwnership,
   );
   if ('failure' in run && run.blocked) throw new IntegrationBlockedError(run.blocked);
   if (!('failure' in run)) stamp.fixed = { integrations: run.integrations };
@@ -1334,164 +1347,214 @@ async function resolveLlmPhase(
   );
   const steeringRequested = await resolveSteeringEnabled();
   const worktreeRel = llmSpec.worktreeRel?.({ detected, formValues: formValues ?? {} });
-  const plan = await resolveTaskDispatch(db, params.taskId, {
-    claimDispatch: claimDispatch(
-      params,
-      current,
-      codingSeat(
+  const plainPrompt = prompt;
+  const eligible =
+    stepDef.metadata.workflowType === 'workflow' &&
+    params.epoch != null &&
+    !params.capturePreparedDispatch &&
+    !params.claimIntegrationSync &&
+    !MODEL_HEALTH_STEP_IDS.includes(current.stepId) &&
+    !stepDef.dagExecute &&
+    !stepDef.mergeResolve &&
+    !['00-triage', '00b-estimate', '13-pr-wait'].includes(current.stepId);
+  let entries = eligible ? await peekClaimInbox(db, params.taskId) : [];
+  let plan, invRow, budget;
+  let mode: 'cli' | 'subagent_emulated', payloadKind: CliExecInvocationKind;
+  // Only provider resolution and reservation repeat. All retries use the same prepared inputs.
+  for (;;) {
+    const addition = entries.map((n) => '\n\n' + n.text).join('');
+    prompt = plainPrompt + addition;
+    plan = await resolveTaskDispatch(db, params.taskId, {
+      ...(entries.length ? { hasClaimNotices: true } : {}),
+      claimDispatch: entries.length
+        ? undefined
+        : claimDispatch(
+            params,
+            current,
+            codingSeat(
+              stepDef.metadata.id,
+              role,
+              !!(detected as { fixContext?: unknown } | null)?.fixContext,
+            ),
+          ),
+      providers: roundProvider ? [roundProvider] : params.providers,
+      preferredProviderId,
+      savedPreference,
+      ...llmRequestFields(llmSpec, {
+        stepId: stepDef.metadata.id,
+        text: prompt,
+        buildArgs,
+        iteration: upcomingIteration,
+        steeringRequested,
+        worktreeRel,
+        workspacePath: params.workspacePath,
+        effortLevel: preferredEffort,
+      }),
+      ...(llmSpec.promptBudget
+        ? {
+            promptBudget: {
+              maxChars: llmSpec.promptBudget.maxChars,
+              outputReserveChars: llmSpec.promptBudget.outputReserveChars,
+              repack: (maxChars: number) => {
+                const at = prompt.indexOf(basePrompt);
+                if (at < 0)
+                  throw new Error(
+                    'Cannot locate the plan chat prompt within its dispatch additions.',
+                  );
+                const additions = prompt.length - basePrompt.length;
+                const packed = llmSpec.promptBudget!.buildPrompt(buildArgs, maxChars - additions);
+                return prompt.slice(0, at) + packed + prompt.slice(at + basePrompt.length);
+              },
+            },
+          }
+        : {}),
+      ...(custom ? { customTools: custom.names, requiresMcp: true } : {}),
+      ...(stamp.bindings.length > 0 ? { integrations: stamp.bindings } : {}),
+      ...(promptStepPersonaIds ? { promptStepPersonaIds } : {}),
+      houseRules: houseRulesFor(
         stepDef.metadata.id,
         role,
-        !!(detected as { fixContext?: unknown } | null)?.fixContext,
+        undefined,
+        llmSpec.requiredCapabilities,
+        promptStepNamedText(stepDef, detected, formValues ?? {}),
+        await isPinnedFixConsumer(ctx, stepDef),
       ),
-    ),
-    providers: roundProvider ? [roundProvider] : params.providers,
-    preferredProviderId,
-    savedPreference,
-    ...llmRequestFields(llmSpec, {
-      stepId: stepDef.metadata.id,
-      text: prompt,
-      buildArgs,
-      iteration: upcomingIteration,
-      steeringRequested,
-      worktreeRel,
-      workspacePath: params.workspacePath,
-      effortLevel: preferredEffort,
-    }),
-    ...(llmSpec.promptBudget
-      ? {
-          promptBudget: {
-            maxChars: llmSpec.promptBudget.maxChars,
-            outputReserveChars: llmSpec.promptBudget.outputReserveChars,
-            repack: (maxChars: number) => {
-              const at = prompt.indexOf(basePrompt);
-              if (at < 0)
-                throw new Error(
-                  'Cannot locate the plan chat prompt within its dispatch additions.',
-                );
-              const additions = prompt.length - basePrompt.length;
-              const packed = llmSpec.promptBudget!.buildPrompt(buildArgs, maxChars - additions);
-              return prompt.slice(0, at) + packed + prompt.slice(at + basePrompt.length);
-            },
-          },
-        }
-      : {}),
-    ...(custom ? { customTools: custom.names, requiresMcp: true } : {}),
-    ...(stamp.bindings.length > 0 ? { integrations: stamp.bindings } : {}),
-    ...(promptStepPersonaIds ? { promptStepPersonaIds } : {}),
-    houseRules: houseRulesFor(
-      stepDef.metadata.id,
-      role,
-      undefined,
-      llmSpec.requiredCapabilities,
-      promptStepNamedText(stepDef, detected, formValues ?? {}),
-      await isPinnedFixConsumer(ctx, stepDef),
-    ),
-  }).catch((err: unknown) => {
-    if (!llmSpec.optional || !(err instanceof PromptBudgetExceededError)) throw err;
-    ctx.logger.warn(
-      safeErrorDetails(err),
-      'optional llm prompt cannot fit whole; degrading to null',
-    );
-    return null;
-  });
-
-  if (!plan) return recordUnavailable();
-  if (plan.mode === 'skip' || !plan.invocation) {
-    // The worker supplies providers/deps even when every provider is disabled or
-    // incompatible. Optional enrichment must degrade here just as it does when
-    // dependencies are absent or an invocation fails.
-    if (llmSpec.optional && !roundProvider && plan.personaFailure === undefined) {
-      // The reason is Haive's own dispatch message (skipPlan), never tool output.
+    }).catch((err: unknown) => {
+      if (
+        entries.length &&
+        (err instanceof PromptBudgetExceededError || err instanceof PromptTooLargeError)
+      )
+        return null;
+      if (!llmSpec.optional || !(err instanceof PromptBudgetExceededError)) throw err;
       ctx.logger.warn(
-        { taskStepId: current.id, reason: plan.reason },
-        'optional llm dispatch unavailable; degrading to null',
+        safeErrorDetails(err),
+        'optional llm prompt cannot fit whole; degrading to null',
       );
-      return recordUnavailable();
+      return null;
+    });
+
+    if (
+      entries.length &&
+      (!plan?.invocation || plan.mode === 'skip' || !plan.effectivePrompt?.includes(addition))
+    ) {
+      entries = [];
+      continue;
     }
-    const failed = await updateRow(db, current.id, {
-      status: 'failed',
-      errorMessage:
-        plan.personaFailure ??
-        (roundProvider
-          ? `Next fix round CLI "${roundProvider.label}" cannot run this step: ${plan.reason}`
-          : `no cli provider available: ${plan.reason}`),
-      endedAt: new Date(),
-    });
-    return {
-      resolved: false,
-      result: { status: 'failed', row: failed, error: failed.errorMessage ?? plan.reason },
-    };
-  }
+    if (!plan) return recordUnavailable();
+    if (plan.mode === 'skip' || !plan.invocation) {
+      // The worker supplies providers/deps even when every provider is disabled or
+      // incompatible. Optional enrichment must degrade here just as it does when
+      // dependencies are absent or an invocation fails.
+      if (llmSpec.optional && !roundProvider && plan.personaFailure === undefined) {
+        // The reason is Haive's own dispatch message (skipPlan), never tool output.
+        ctx.logger.warn(
+          { taskStepId: current.id, reason: plan.reason },
+          'optional llm dispatch unavailable; degrading to null',
+        );
+        return recordUnavailable();
+      }
+      const failed = await updateRow(db, current.id, {
+        status: 'failed',
+        errorMessage:
+          plan.personaFailure ??
+          (roundProvider
+            ? `Next fix round CLI "${roundProvider.label}" cannot run this step: ${plan.reason}`
+            : `no cli provider available: ${plan.reason}`),
+        endedAt: new Date(),
+      });
+      return {
+        resolved: false,
+        result: { status: 'failed', row: failed, error: failed.errorMessage ?? plan.reason },
+      };
+    }
 
-  const guard = await enforceLocalModelGuard(db, stepDef, current, ctx, plan);
-  if (guard) return { resolved: false, result: guard };
+    const guard = await enforceLocalModelGuard(db, stepDef, current, ctx, plan);
+    if (guard) return { resolved: false, result: guard };
 
-  const mode = plan.mode === 'subagent_emulated' ? 'subagent_emulated' : 'cli';
-  // For multi-CLI loop steps, label the invocation with its role (Validator /
-  // Fixer / Reviewer / Corrector / …) so the terminal header shows which pass it is.
-  // A loop whose passes share one provider has no role to name, so it names the pass
-  // itself instead — otherwise every run in the step renders an identical header and
-  // only its ordinal separates the first pass from the fifth fix attempt.
-  const roleLabel =
-    (role !== 'default'
-      ? (stepDef.metadata.cliRoles?.find((r) => r.id === role)?.label ?? null)
-      : null) ??
-    stepDef.loop?.passLabel?.(upcomingIteration) ??
-    null;
-  const payloadKind: CliExecInvocationKind =
-    plan.invocation.kind === 'subagent'
-      ? plan.mode === 'subagent_emulated'
-        ? 'subagent_sequential'
-        : 'subagent_native'
-      : 'cli';
-  // Dispatch-race guard: a concurrent advance-step job may have already parked this
-  // step on a live invocation. Re-check right before insert (cheap; catches the common
-  // near-simultaneous case) and let the unique index backstop true simultaneity via
-  // 23505. Either way re-park and let the winner's invocation drive the loop.
-  if (await hasLiveInvocation(db, current.id)) {
-    return { resolved: false, result: { status: 'waiting_cli', row: current } };
+    mode = plan.mode === 'subagent_emulated' ? 'subagent_emulated' : 'cli';
+    // For multi-CLI loop steps, label the invocation with its role (Validator /
+    // Fixer / Reviewer / Corrector / …) so the terminal header shows which pass it is.
+    // A loop whose passes share one provider has no role to name, so it names the pass
+    // itself instead — otherwise every run in the step renders an identical header and
+    // only its ordinal separates the first pass from the fifth fix attempt.
+    const roleLabel =
+      (role !== 'default'
+        ? (stepDef.metadata.cliRoles?.find((r) => r.id === role)?.label ?? null)
+        : null) ??
+      stepDef.loop?.passLabel?.(upcomingIteration) ??
+      null;
+    payloadKind =
+      plan.invocation.kind === 'subagent'
+        ? plan.mode === 'subagent_emulated'
+          ? 'subagent_sequential'
+          : 'subagent_native'
+        : 'cli';
+    // Dispatch-race guard: a concurrent advance-step job may have already parked this
+    // step on a live invocation. Re-check right before insert (cheap; catches the common
+    // near-simultaneous case) and let the unique index backstop true simultaneity via
+    // 23505. Either way re-park and let the winner's invocation drive the loop.
+    if (await hasLiveInvocation(db, current.id)) {
+      return { resolved: false, result: { status: 'waiting_cli', row: current } };
+    }
+    // Compute in the narrowed scope: `plan.invocation` is non-null here, but inside
+    // the insertInvocationOrNull closure TS widens it back (a closure may run later).
+    const steerable = plan.invocation.kind === 'cli' && plan.invocation.spec.steerable === true;
+    // Budget: the user's explicit override, else the base learned from earlier rounds, escalated
+    // one rung per consecutive timeout this step has already burned. Resolved here rather than in
+    // the step definition so a re-dispatch after a kill can differ from the first attempt.
+    //
+    // Resolved BEFORE the insert, and that order is load-bearing: trailingTimeoutInfo scans this
+    // step's invocations newest-first and stops at the first row that is not a timeout. The row
+    // inserted below is the newest by created_at and carries a NULL error_message, so resolving
+    // afterwards read a zero-length streak every single time and the ladder never left rung 0 —
+    // five consecutive 45-minute kills on one step, each re-dispatched at 45 minutes.
+    // countTrailingOrphans (the sibling counter for the re-dispatch cap) has always been called
+    // pre-insert for the same reason.
+    budget = await resolveDispatchTimeoutMs(db, current, llmSpec.timeoutMs);
+    if (heldContinuation) {
+      const deferred = await deferPreFormContinuation(db, ctx, current);
+      if (deferred) return { resolved: false, result: deferred };
+    }
+    await guidance.record?.(plan.providerName);
+    const agentTitle = roleLabel ?? resolveRunTitle(llmSpec, buildArgs, ctx.logger);
+    const candidate = plan;
+    const insertFresh = (handle: Database) =>
+      insertDispatchRun(
+        handle,
+        params.taskId,
+        current.id,
+        stamp,
+        {
+          taskId: params.taskId,
+          taskStepId: current.id,
+          cliProviderId: candidate.providerId,
+          effort: candidate.effort ?? null,
+          assignedAgentIds: candidate.invocation?.spec.assignedAgentIds ?? [],
+          limitsSnapshot: limitsSnapshotOf(params.providers, candidate.providerId),
+          mode,
+          claimContext: entries.length
+            ? promptReceipt(entries, params.userId, params.epoch!, current.rerunGeneration)
+            : candidate.claimContext,
+          prompt: candidate.effectivePrompt ?? unsealPersonaMarkers(prompt),
+          truncationRetry: trailingTruncations > 0,
+          agentTitle,
+          steerable,
+        },
+        entries.length ? (tx, run) => reserveClaimNotices(tx, run, entries) : undefined,
+      );
+    try {
+      invRow = await insertInvocationOrNull(() =>
+        heldContinuation
+          ? insertHeldPreFormInvocation(db, ctx, current.stepId, insertFresh)
+          : insertFresh(db),
+      );
+      break;
+    } catch (error) {
+      if (!(error instanceof ClaimReservationMiss)) throw error;
+      // The failed transaction took back the invocation and every successful partial claim.
+      entries = entries.filter((n) => !error.lost.includes(n.eventId));
+    }
   }
-  // Compute in the narrowed scope: `plan.invocation` is non-null here, but inside
-  // the insertInvocationOrNull closure TS widens it back (a closure may run later).
-  const steerable = plan.invocation.kind === 'cli' && plan.invocation.spec.steerable === true;
-  // Budget: the user's explicit override, else the base learned from earlier rounds, escalated
-  // one rung per consecutive timeout this step has already burned. Resolved here rather than in
-  // the step definition so a re-dispatch after a kill can differ from the first attempt.
-  //
-  // Resolved BEFORE the insert, and that order is load-bearing: trailingTimeoutInfo scans this
-  // step's invocations newest-first and stops at the first row that is not a timeout. The row
-  // inserted below is the newest by created_at and carries a NULL error_message, so resolving
-  // afterwards read a zero-length streak every single time and the ladder never left rung 0 —
-  // five consecutive 45-minute kills on one step, each re-dispatched at 45 minutes.
-  // countTrailingOrphans (the sibling counter for the re-dispatch cap) has always been called
-  // pre-insert for the same reason.
-  const budget = await resolveDispatchTimeoutMs(db, current, llmSpec.timeoutMs);
-  if (heldContinuation) {
-    const deferred = await deferPreFormContinuation(db, ctx, current);
-    if (deferred) return { resolved: false, result: deferred };
-  }
-  await guidance.record?.(plan.providerName);
-  const agentTitle = roleLabel ?? resolveRunTitle(llmSpec, buildArgs, ctx.logger);
-  const insertFresh = (handle: Database) =>
-    insertDispatchRun(handle, params.taskId, current.id, stamp, {
-      taskId: params.taskId,
-      taskStepId: current.id,
-      cliProviderId: plan.providerId,
-      effort: plan.effort ?? null,
-      assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
-      limitsSnapshot: limitsSnapshotOf(params.providers, plan.providerId),
-      mode,
-      claimContext: plan.claimContext,
-      prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
-      truncationRetry: trailingTruncations > 0,
-      agentTitle,
-      steerable,
-    });
-  const invRow = await insertInvocationOrNull(() =>
-    heldContinuation
-      ? insertHeldPreFormInvocation(db, ctx, current.stepId, insertFresh)
-      : insertFresh(db),
-  );
   if (!invRow) {
     ctx.logger.info(
       { taskStepId: current.id },
@@ -1629,6 +1692,7 @@ async function resolveLlmPhase(
       .update(schema.cliInvocations)
       .set({ supersededAt: new Date() })
       .where(eq(schema.cliInvocations.id, invRow.id));
+    if (entries.length) await returnUnstartedNotices(db, params.taskId, invRow.id);
     if (err instanceof StepPrepareDeferredError)
       throw new Error(
         'StepPrepareDeferredError requires a held pre-form continuation and current pause admission refusal',
@@ -1640,23 +1704,28 @@ async function resolveLlmPhase(
     const deferred = await deferPreFormContinuation(db, ctx, current, invRow.id);
     if (deferred) return { resolved: false, result: deferred };
   }
-  await enqueueReservedInvocation(db, params.deps, {
-    invocationId: invRow.id,
-    taskId: params.taskId,
-    taskStepId: current.id,
-    userId: params.userId,
-    cliProviderId: plan.providerId,
-    effortLevel: plan.skippedSavedPreference ? undefined : (preferredEffort ?? undefined),
-    kind: payloadKind,
-    ...(current.stepId === '01e-external-kb-sync' || current.stepId === '11-phase-8-learning'
-      ? { knowledgeGeneration: current.rerunGeneration }
-      : {}),
-    toolProfile: llmSpec.toolProfile,
-    ...(custom ? { customTools: custom.names } : {}),
-    worktreeRel,
-    spec: plan.invocation.spec,
-    timeoutMs: budget.timeoutMs,
-  });
+  await enqueueReservedInvocation(
+    db,
+    params.deps,
+    {
+      invocationId: invRow.id,
+      taskId: params.taskId,
+      taskStepId: current.id,
+      userId: params.userId,
+      cliProviderId: plan.providerId,
+      effortLevel: plan.skippedSavedPreference ? undefined : (preferredEffort ?? undefined),
+      kind: payloadKind,
+      ...(current.stepId === '01e-external-kb-sync' || current.stepId === '11-phase-8-learning'
+        ? { knowledgeGeneration: current.rerunGeneration }
+        : {}),
+      toolProfile: llmSpec.toolProfile,
+      ...(custom ? { customTools: custom.names } : {}),
+      worktreeRel,
+      spec: plan.invocation.spec,
+      timeoutMs: budget.timeoutMs,
+    },
+    entries.length > 0,
+  );
   await noteSavedCliSkip(db, current.id, plan);
   const updated = await updateRow(db, current.id, {
     status: 'waiting_cli',

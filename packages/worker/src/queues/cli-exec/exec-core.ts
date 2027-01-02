@@ -2,7 +2,11 @@ import { geminiSummaryArgs } from '../../sandbox/gemini-mcp.js';
 import { GEMINI_USER_HOME } from '../../sandbox/gemini-settings.js';
 import { codexMcpInventory } from '../../sandbox/codex-mcp.js';
 import type { ProjectSettingsPolicy } from './project-settings.js';
-import type { PreparedInvocation, PreparedInvocationSpawner } from './invocation-contracts.js';
+import type {
+  PreparedInvocation,
+  PreparedInvocationSpawner,
+  PromptDeliveryHooks,
+} from './invocation-contracts.js';
 import { executePreparedInvocation } from './invocation-kernel.js';
 export {
   aliasSecretTokens,
@@ -408,6 +412,7 @@ export async function executeByKind(
   payload: CliExecJobPayload,
   deps: CliExecDeps,
   secrets: Record<string, string>,
+  delivery?: PromptDeliveryHooks,
 ): Promise<ExecutionOutcome> {
   let refs: ReturnType<typeof parseCommittedSnapshotRefs>;
   try {
@@ -687,6 +692,7 @@ export async function executeByKind(
           appReach,
           payload.invocationId ? makeSteerableClearer(db, payload.invocationId) : undefined,
           {
+            ...delivery,
             geminiServers: mcp.geminiServers,
             gitBoundary,
             onMcpStartFailed: providerRow
@@ -795,11 +801,12 @@ export async function executeCliSpec(
    *  back to `codex exec` in this invocation — so the caller can stop the row claiming it. Trailing
    *  and optional for the same reason as `appReach`. */
   onSteeringUnavailable?: () => Promise<void>,
-  options: Pick<PreparedInvocation, 'fallbackPolicy' | 'signal'> & {
-    geminiServers?: McpResolution['geminiServers'];
-    gitBoundary?: InvocationGitBoundary;
-    onMcpStartFailed?: (server: string | null) => void;
-  } = {},
+  options: Pick<PreparedInvocation, 'fallbackPolicy' | 'signal'> &
+    PromptDeliveryHooks & {
+      geminiServers?: McpResolution['geminiServers'];
+      gitBoundary?: InvocationGitBoundary;
+      onMcpStartFailed?: (server: string | null) => void;
+    } = {},
 ): Promise<ExecutionOutcome> {
   const { onMcpStartFailed, geminiServers, gitBoundary, ...prepared } = options;
   return executePreparedInvocation({
@@ -1257,6 +1264,7 @@ export function createSandboxSpawner(
         })(),
         timeoutMs: opts.timeoutMs,
         ...(opts.onOutputBytes ? { onOutputBytes: opts.onOutputBytes } : {}),
+        ...(opts.beforePromptStart ? { beforePromptStart: opts.beforePromptStart } : {}),
         ...(opts.onLifecycle ? { onLifecycle: opts.onLifecycle } : {}),
         ...(opts.deadline ? { deadline: opts.deadline } : {}),
         ...(opts.supervision ? { supervision: opts.supervision } : {}),

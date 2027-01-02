@@ -119,6 +119,7 @@ export function createStreamJsonCollector(
   failureTextLimit = FAILURE_TEXT_LIMIT,
   options: {
     provider?: 'amp';
+    onResponse?: () => void;
     onModel?: (model: ObservedModel) => void;
     /** Amp needs EOF before result; a completed top-level assistant ends its turn. */
     onTurnEnd?: () => void;
@@ -247,6 +248,7 @@ export function createStreamJsonCollector(
     const type = event.type as string;
     if (type === 'system' && event.subtype === 'init') initialized = true;
     const subtype = event.subtype as string | undefined;
+    if (type === 'assistant' && record(event.message)) options.onResponse?.();
     if (options.onModel) {
       const observe = (channel: ObservedModel['channel'], value: unknown) => {
         if (typeof value === 'string' && value.trim() && !isPlaceholderModel(value))

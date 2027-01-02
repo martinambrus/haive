@@ -31,7 +31,7 @@ import { providerLabel } from '../sandbox/mcp-surface.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import type { StepRegistry } from './registry.js';
 import type { StepDefinition } from './step-definition.js';
-import { insertOwnedRun } from './step-ownership.js';
+import { insertOwnedRun, type RunGuard } from './step-ownership.js';
 import { SAFE_TITLE_CHARS, isSingleLine, survivesFence } from './steps/_untrusted-repo.js';
 import { promptStepIntegrations } from './steps/custom/prompt-step.js';
 
@@ -278,6 +278,7 @@ export async function insertStampedRun(
   values: typeof schema.cliInvocations.$inferInsert,
   requirements: readonly IntegrationRequirement[],
   named: ReadonlyMap<string, string | null> = new Map(),
+  afterOwnership?: RunGuard,
 ): Promise<
   typeof schema.cliInvocations.$inferSelect | { failure: string; blocked?: IntegrationBlock }
 > {
@@ -305,10 +306,16 @@ export async function insertStampedRun(
       if (!(err instanceof ModuleAdmissionError)) throw err;
       return moduleAdmissionBlocked(err, bindings);
     }
-    return insertOwnedRun(tx, stepRowId, {
-      ...values,
-      integrations: bindings.length > 0 ? bindings : null,
-    });
+    return insertOwnedRun(
+      tx,
+      stepRowId,
+      {
+        ...values,
+        integrations: bindings.length > 0 ? bindings : null,
+      },
+      undefined,
+      afterOwnership,
+    );
   });
 }
 
@@ -340,12 +347,19 @@ export async function insertFixedStampedRun(
   stepRowId: string,
   values: typeof schema.cliInvocations.$inferInsert,
   bindings: IntegrationBinding[],
+  afterOwnership?: RunGuard,
 ) {
   try {
     return await db.transaction(async (tx) => {
       await lockTaskIntegrations(tx, taskId);
       await guardModuleAdmission(tx, integrationModuleIds(bindings), taskId, true);
-      return insertOwnedRun(tx, stepRowId, { ...values, integrations: bindings });
+      return insertOwnedRun(
+        tx,
+        stepRowId,
+        { ...values, integrations: bindings },
+        undefined,
+        afterOwnership,
+      );
     });
   } catch (err) {
     if (!(err instanceof ModuleAdmissionError)) throw err;
