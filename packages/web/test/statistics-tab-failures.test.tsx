@@ -123,9 +123,12 @@ it.each(cases)(
   async ({ tab, endpoint, data, loaded }) => {
     const search = `preset=7d&tab=${tab}`;
     h.search = search;
+    let release!: (value: unknown) => void;
     const { api, sent } = fakeApi(endpoint, async (_, call) => {
       if (call === 1) throw Error('failed');
-      return data;
+      return new Promise((resolve) => {
+        release = resolve;
+      });
     });
     const view = render(page(api));
     await failed();
@@ -137,12 +140,46 @@ it.each(cases)(
     expect(sent).toHaveLength(1);
     h.search += '&taskClass=work';
     view.rerender(page(api));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    // The old failure must not show under the new filters while their answer is pending.
+    expect(screen.queryByText(/could not be loaded/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryAllByText('Loading...').length).toBeGreaterThan(0);
+    await act(async () => release(data));
     await screen.findByText(loaded);
     expect(sent).toHaveLength(2);
     expect(sent[1]).not.toBe(sent[0]);
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   },
 );
+
+it('keeps a failed tab failed after another tab fails, and sends nothing on return', async () => {
+  const failing = ['reliability', 'plan'];
+  const sent: string[] = [];
+  const { api: inner } = fakeApi('none', async () => null);
+  const innerGet = inner.get as (path: string) => Promise<unknown>;
+  const api = {
+    get: vi.fn(async (path: string) => {
+      if (failing.some((e) => path.startsWith(`/m/statistics/${e}?`))) {
+        sent.push(path);
+        throw Error('failed');
+      }
+      return innerGet(path);
+    }),
+  } as unknown as HostApi;
+  h.search = 'preset=7d&tab=reliability';
+  const view = render(page(api));
+  await failed();
+  h.search = 'preset=7d&tab=plan';
+  view.rerender(page(api));
+  await waitFor(() => expect(sent).toHaveLength(2));
+  await failed();
+  h.search = 'preset=7d&tab=reliability';
+  view.rerender(page(api));
+  await failed();
+  expect(sent).toHaveLength(2);
+  expect(sent.filter((p) => p.startsWith('/m/statistics/reliability?'))).toHaveLength(1);
+});
 
 for (const how of ['resolve', 'reject'] as const) {
   for (const newer of ['success', 'failure'] as const) {
