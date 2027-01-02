@@ -737,7 +737,11 @@ async function runCliExecJob(
 
   const delivery = claimDelivery(db, row);
   async function rebuildPrompt() {
-    const target = await delivery?.retire();
+    const retired = await delivery?.retire();
+    if (!retired) return;
+    await publishCliExit(row.id, -1);
+    if (row.taskStepId) await markCliParkBegin(db, row.taskStepId);
+    const { target } = retired;
     if (target)
       await enqueueAdvance(row.taskId, target.userId, target.stepId, target.round, target.epoch);
   }

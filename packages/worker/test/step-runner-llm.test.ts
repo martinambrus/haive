@@ -99,13 +99,17 @@ import {
   CUSTOM_TOOLS_SWITCHED_OFF_REASON,
   CUSTOM_TOOL_INVALID_REASON,
   advanceStep,
+  trailingTimeoutInfo,
 } from '../src/step-engine/step-runner.js';
 import { makeModelHealthStep } from '../src/step-engine/steps/_model-health.js';
 import { buildPromptStep } from '../src/step-engine/steps/custom/prompt-step.js';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 import { codexAppServerFallbackWarning } from '../src/cli-adapters/codex-app-server-verdict.js';
-import { OUTPUT_TRUNCATION_HEADLINE } from '../src/queues/cli-exec/failure-class.js';
+import {
+  OUTPUT_TRUNCATION_HEADLINE,
+  STALE_CLAIM_PROMPT,
+} from '../src/queues/cli-exec/failure-class.js';
 import { MODEL_CAPABILITY_HEADLINES } from '../src/queues/cli-exec/failure-class.js';
 import { MODEL_CAPABILITY_BOUNDARY_MARKER } from '../src/cli-adapters/model-capabilities.js';
 import { gate3CommitStep } from '../src/step-engine/steps/workflow/10-gate-3-commit.js';
@@ -4692,7 +4696,13 @@ describe('advanceStep LLM phase', () => {
       createdAt: new Date(),
     });
     state.cliInvocationRow = ran('inv-3');
-    state.cliInvocationHistory = [ran('inv-3'), ran('inv-2'), ran('inv-1')];
+    // A discarded prompt between crashes must leave the streak intact.
+    state.cliInvocationHistory = [
+      ran('inv-3'),
+      { ...ran('stale'), exitCode: -1, supersededAt: new Date(), errorMessage: STALE_CLAIM_PROMPT },
+      ran('inv-2'),
+      ran('inv-1'),
+    ];
     const db = makeMockDb(state);
     let enqueued = 0;
     const result = await advanceStep({
@@ -5973,3 +5983,15 @@ it.each(['deliver', 'miss', 'budget', 'enqueue'] as const)(
     if (scenario === 'enqueue') expect(release).toHaveBeenCalledOnce();
   },
 );
+
+it('ignores a stale claim prompt on the timeout ladder', async () => {
+  const state = freshState();
+  state.cliInvocationHistory = [
+    { id: 'stale', supersededAt: new Date(), errorMessage: STALE_CLAIM_PROMPT },
+    { id: 'prior', errorMessage: 'CLI process exceeded its time budget (30m)' },
+  ];
+  expect(await trailingTimeoutInfo(makeMockDb(state), 'ts-1')).toEqual({
+    attempts: 1,
+    lastBudgetMinutes: 30,
+  });
+});

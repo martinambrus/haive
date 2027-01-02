@@ -165,6 +165,32 @@ describe.skipIf(!url)('ordinary claim prompt transactions', () => {
     expect(await f.peek()).toEqual([]);
   });
 
+  it('retires only the stale owner and leaves a new reservation intact on redelivery', async () => {
+    const f = await fixture();
+    const run = await f.insert(await f.peek());
+    await db
+      .update(schema.cliInvocations)
+      .set({ startedAt: new Date() })
+      .where(eq(schema.cliInvocations.id, run.id));
+    const hooks = claimDelivery(db, run)!;
+    expect(await hooks.retire()).toMatchObject({ target: { stepId: 'first' } });
+    const ended = await db.query.cliInvocations.findFirst({
+      where: eq(schema.cliInvocations.id, run.id),
+    });
+    expect(ended).toMatchObject({
+      endedAt: expect.any(Date),
+      supersededAt: expect.any(Date),
+      exitCode: -1,
+    });
+    expect(await f.delivery()).toMatchObject({ state: 'prompt_pending', replayedAt: null });
+    const replacement = await f.insert(await f.peek());
+    expect(await hooks.retire()).toBeUndefined();
+    expect(await f.delivery()).toMatchObject({
+      state: 'prompt_reserved',
+      promptInvocationId: replacement.id,
+    });
+  });
+
   it('survives a crash after the handoff write but before invocation completion', async () => {
     const f = await fixture();
     const run = await f.insert(await f.peek());

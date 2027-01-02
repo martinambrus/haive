@@ -1,3 +1,4 @@
+import { STALE_CLAIM_PROMPT } from '../queues/cli-exec/failure-class.js';
 import { createHash } from 'node:crypto';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
@@ -462,9 +463,10 @@ export function claimDelivery(
     },
     async retire() {
       return db.transaction(async (tx) => {
+        const endedAt = new Date();
         const [retired] = await tx
           .update(i)
-          .set({ supersededAt: new Date() })
+          .set({ supersededAt: endedAt, endedAt, exitCode: -1, errorMessage: STALE_CLAIM_PROMPT })
           .where(
             and(
               eq(i.id, invocationId),
@@ -474,7 +476,8 @@ export function claimDelivery(
             ),
           )
           .returning({ id: i.id });
-        if (!retired || !taskStepId) return;
+        if (!retired) return;
+        if (!taskStepId) return { target: undefined };
         if (!receipt.launching) {
           await tx
             .update(d)
@@ -512,7 +515,7 @@ export function claimDelivery(
               inArray(s.status, ['running', 'waiting_cli']),
             ),
           );
-        return target;
+        return { target };
       });
     },
   };

@@ -246,7 +246,9 @@ export function isFreeRedispatch(run: {
   return isCliPreemptionFailure(run) || isCliAuthWaitFailure(run) || run.startedAt === null;
 }
 
-/** Drop preemption and auth-admission wait rows before any consecutive-failure budget
+export const STALE_CLAIM_PROMPT = 'Claim prompt superseded before execution';
+
+/** Drop preemptions, auth waits and discarded prompts before any consecutive-failure budget
  *  scans it. One helper rather than a skip inside each loop, so the rule is stated (and tested)
  *  once instead of three times — and so a fourth budget added later inherits it by using the same
  *  entry point.
@@ -257,7 +259,12 @@ export function isFreeRedispatch(run: {
 export function withoutPreemptions<T extends { errorMessage: string | null }>(
   rows: readonly T[],
 ): T[] {
-  return rows.filter((r) => !isCliPreemptionFailure(r) && !isCliAuthWaitFailure(r));
+  return rows.filter(
+    (r) =>
+      r.errorMessage !== STALE_CLAIM_PROMPT &&
+      !isCliPreemptionFailure(r) &&
+      !isCliAuthWaitFailure(r),
+  );
 }
 
 /** Minutes an invocation was allowed before the timeout killed it, recovered from the
