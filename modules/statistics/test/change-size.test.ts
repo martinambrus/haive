@@ -10,10 +10,10 @@ import createStatsRoutes from '../src/routes.js';
 const owner = '00000000-0000-4000-8000-000000000001';
 const repo = '00000000-0000-4000-8000-000000000002';
 function fixture(role = 'user', events: unknown[] = []) {
-  const queries: { table?: unknown; where?: SQL }[] = [];
+  const queries: { columns?: Record<string, unknown>; table?: unknown; where?: SQL }[] = [];
   const db = {
-    select: () => {
-      const query: (typeof queries)[number] = {};
+    select: (columns: Record<string, unknown>) => {
+      const query: (typeof queries)[number] = { columns };
       queries.push(query);
       const chain: unknown = new Proxy(
         {},
@@ -50,6 +50,7 @@ it('scopes batched events by owner, repository and task class without premature 
   );
   expect(res.status).toBe(200);
   const q = queries.find((q) => q.table === schema.taskEvents)!;
+  expect(q.columns).toMatchObject({ createdAt: schema.taskEvents.createdAt });
   const rendered = new PgDialect().sqlToQuery(q.where!);
   expect(rendered.params).toEqual(
     expect.arrayContaining([
