@@ -7,6 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import type { RepoJobPayload } from '@haive/shared';
+import {
+  prepareJournalFilesNoFollow,
+  readTextNoFollow,
+  removeNoFollow,
+  renameNoFollow,
+  writeFileNoFollow,
+} from '@haive/shared/fs-safe';
 import { gitTemplate } from './support/git-template.js';
 
 const h = vi.hoisted(() => ({
@@ -98,7 +105,11 @@ beforeEach(async () => {
   await cp(source, dest, { recursive: true });
   await writeFile(path.join(dest, 'private.txt'), 'original unpushed work\n');
   await rm(path.join(dest, '.git/HEAD'));
-  fake = createFakeDb({ repositories: schema.repositories, tasks: schema.tasks });
+  fake = createFakeDb({
+    repositories: schema.repositories,
+    tasks: schema.tasks,
+    projectStateOutbox: schema.projectStateOutbox,
+  });
   db = fake.db as unknown as Database;
   fake.insert(schema.repositories, { id: REPO, status: 'cloning' });
   h.clone.mockImplementation((_url, to) => cp(source, to, { recursive: true }));
@@ -108,6 +119,86 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
+});
+
+describe('ordinary rebuild with a pending project-state write', () => {
+  const file = '.haive-data/state/format.json';
+  const outbox = () => fake.rows(schema.projectStateOutbox)[0]!;
+  async function interruptedWrite() {
+    // Losing .git leaves the journal available for the same undo a sweep would perform.
+    await removeNoFollow(dest, '.git', { recursive: true });
+    fake.patch(schema.repositories, REPO, { status: 'ready' });
+    const changes = [{ rel: 'format.json', before: null, after: 'planned', metadata: null }];
+    const stage = await prepareJournalFilesNoFollow(
+      dest,
+      `.haive-data/.state-writes/${REPO}`,
+      changes,
+      64,
+    );
+    await writeFileNoFollow(dest, file, 'planned', { createParents: true });
+    const writeIntent = { id: 'interrupted', privateReplacement: null, stage, changes };
+    fake.insert(schema.projectStateOutbox, {
+      repositoryId: REPO,
+      revision: 2,
+      writtenRevision: 1,
+      writeIntent,
+    });
+    return writeIntent;
+  }
+
+  it('undoes the write in the original tree and retains its images and dirty revision', async () => {
+    const { stage } = await interruptedWrite();
+    await handleRefresh(payload('copy'), db, root, async () => () => {});
+    expect(outbox()).toMatchObject({ writeIntent: null, revision: 2, writtenRevision: 1 });
+    const kept = (await asides())[0]!;
+    expect(await readTextNoFollow(root, `u1/${kept}/${file}`, { strict: true })).toBeNull();
+    expect(await readTextNoFollow(root, `u1/${kept}/${stage.rel}/0.after`)).toBe('planned');
+    expect(await usableCheckout(dest)).toBe('usable');
+  });
+
+  it.each(['foreign edit', 'missing stage'])('refuses before suspension on a %s', async (fault) => {
+    const intent = await interruptedWrite();
+    if (fault === 'foreign edit') await writeFileNoFollow(dest, file, 'edited');
+    else await removeNoFollow(dest, intent.stage.rel, { recursive: true });
+    const suspend = vi.fn(async () => () => {});
+    await expect(handleRefresh(payload('clone'), db, root, suspend)).rejects.toThrow(
+      /pending project data write could not be recovered.*Nothing was moved/,
+    );
+    expect(suspend).not.toHaveBeenCalled();
+    expect(await asides()).toEqual([]);
+    expect(outbox().writeIntent).toEqual(intent);
+    expect(await readTextNoFollow(dest, file)).toBe(
+      fault === 'foreign edit' ? 'edited' : 'planned',
+    );
+  });
+
+  it('detaches an absent checkout without replaying its journal into the replacement', async () => {
+    const { stage } = await interruptedWrite();
+    await renameNoFollow(root, `u1/${REPO}`, 'gone', { noReplace: true });
+    await handleRefresh(payload('clone'), db, root, async () => () => {});
+    expect(outbox()).toMatchObject({ writeIntent: null, revision: 2, writtenRevision: 1 });
+    expect(await readTextNoFollow(root, `gone/${stage.rel}/0.after`)).toBe('planned');
+    expect(await readTextNoFollow(root, `gone/${file}`)).toBe('planned');
+    expect(await usableCheckout(dest)).toBe('usable');
+  });
+
+  it('refuses a write that appeared during session suspension before renaming', async () => {
+    const resume = vi.fn();
+    const intent = { id: 'late', privateReplacement: null, stage: null, changes: [] };
+    await expect(
+      handleRefresh(payload('clone'), db, root, async () => {
+        fake.insert(schema.projectStateOutbox, { repositoryId: REPO, writeIntent: intent });
+        return resume;
+      }),
+    ).rejects.toThrow(
+      'a pending project data write appeared before the rebuild. Nothing was moved',
+    );
+    expect(resume).toHaveBeenCalledOnce();
+    expect(h.clone).not.toHaveBeenCalled();
+    expect(await asides()).toEqual([]);
+    expect(outbox().writeIntent).toEqual(intent);
+    expect(await readTextNoFollow(dest, 'private.txt')).toBe('original unpushed work\n');
+  });
 });
 
 describe('T486 retained checkout controls on real temporary trees', () => {
