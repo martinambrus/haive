@@ -71,6 +71,7 @@ beforeEach(() => {
     'HAIVE_CHANNEL_REGISTRY',
     'HAIVE_REGISTRY',
     'HAIVE_INSTALL_ID',
+    'HAIVE_REPO',
     'HAIVE_RELEASE_MANIFEST_URL',
     'HAIVE_POSTGRES_VOLUME',
     'HAIVE_SNAPSHOT_HOST_DIR',
@@ -109,6 +110,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 it('channel argv selects image/channel/version and mounted Docker config without token', async () => {
+  vi.stubEnv('HAIVE_REPO', 'unused/in/a/channel');
   vi.stubEnv('HAIVE_CHANNEL', 'acme');
   vi.stubEnv('HAIVE_CHANNEL_REGISTRY', 'private.example:5000/customer');
   expect((await post()).status).toBe(202);
@@ -184,6 +186,48 @@ it('public argv pins the mounted socket', async () => {
   ]);
 });
 it.each([
+  [undefined, 'martinambrus/haive'],
+  ['A.b_c-1/.d_e-f.js', 'A.b_c-1/.d_e-f.js'],
+])('selects the public release from HAIVE_REPO=%s', async (repo, expected) => {
+  vi.stubEnv('HAIVE_REPO', repo);
+  expect((await post()).status).toBe(202);
+  const args = h.spawn.mock.calls[0]![1] as string[];
+  expect(args[args.indexOf('--manifest') + 1]).toBe(
+    `https://github.com/${expected}/releases/download/v9.9.9/release.json`,
+  );
+});
+it('uses the explicit manifest template without consulting the repository', async () => {
+  vi.stubEnv('HAIVE_REPO', 'unused');
+  vi.stubEnv('HAIVE_RELEASE_MANIFEST_URL', 'https://mirror.example/{tag}/{version}/{tag}.json');
+  expect((await post()).status).toBe(202);
+  const args = h.spawn.mock.calls[0]![1] as string[];
+  expect(args[args.indexOf('--manifest') + 1]).toBe(
+    'https://mirror.example/v9.9.9/9.9.9/v9.9.9.json',
+  );
+});
+it.each([
+  'owner',
+  'owner/',
+  '/name',
+  'a/b/c',
+  './name',
+  '../name',
+  'owner/.',
+  'owner/..',
+  'a/b?query',
+  'a/b#fragment',
+  'a/%2e',
+  'a b/c',
+  'a/b\n',
+])('refuses HAIVE_REPO=%j before audit or launch', async (repo) => {
+  vi.stubEnv('HAIVE_REPO', repo);
+  const result = await post();
+  expect(result.status).toBe(400);
+  expect(await result.json()).toEqual({ error: 'HAIVE_REPO must be owner/name' });
+  expect(h.insert).not.toHaveBeenCalled();
+  expect(h.spawn).not.toHaveBeenCalled();
+});
+it.each([
   ['../bad', 'private'],
   ['A', 'private'],
   ['bad-', 'private'],
@@ -205,10 +249,16 @@ it('GET upgrade reports channel for display', async () => {
     channel: 'acme',
   });
 });
-it('run overlay forwards channel, channel registry and Docker config keys to api', async () => {
+it('run overlay forwards release settings and Docker config to api', async () => {
   const text = await readFile(new URL('../../../docker-compose.run.yml', import.meta.url), 'utf8');
   const api = text.slice(text.indexOf('\n  api:'), text.indexOf('\n  worker:'));
-  for (const key of ['HAIVE_CHANNEL', 'HAIVE_CHANNEL_REGISTRY', 'DOCKER_CONFIG'])
+  for (const key of [
+    'HAIVE_CHANNEL',
+    'HAIVE_CHANNEL_REGISTRY',
+    'DOCKER_CONFIG',
+    'HAIVE_REPO',
+    'HAIVE_RELEASE_MANIFEST_URL',
+  ])
     expect(api).toContain(key + ': ${' + key + ':-}');
 });
 

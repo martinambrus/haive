@@ -479,10 +479,19 @@ const stripV = (v: string): string => v.replace(/^v/, '');
  *  manifest's own `version` field does not. Both placeholders are substituted so an install
  *  publishing manifests elsewhere can point at either shape. */
 function manifestUrl(version: string): string {
-  const template =
-    process.env.HAIVE_RELEASE_MANIFEST_URL ||
-    'https://github.com/martinambrus/haive/releases/download/{tag}/release.json';
-  return template.replaceAll('{tag}', `v${version}`).replaceAll('{version}', version);
+  const template = process.env.HAIVE_RELEASE_MANIFEST_URL;
+  if (template) return template.replaceAll('{tag}', `v${version}`).replaceAll('{version}', version);
+
+  const repo = process.env.HAIVE_REPO || 'martinambrus/haive';
+  // Match the installers and static helpers. A URL parser would resolve dot segments away.
+  const parts = repo.split('/');
+  if (
+    parts.length !== 2 ||
+    parts.some((part) => part === '.' || part === '..' || !/^[A-Za-z0-9_.-]+$/.test(part))
+  ) {
+    throw new HttpError(400, 'HAIVE_REPO must be owner/name');
+  }
+  return `https://github.com/${repo}/releases/download/v${version}/release.json`;
 }
 
 /** Upgrade history, and whether this install can start one at all. */
