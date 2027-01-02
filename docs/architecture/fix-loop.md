@@ -875,8 +875,9 @@ one of its own allowances. Neither journal history nor spent fix allowances are 
 ## Gate-3 insight choices
 
 Gate 3 always loads insights independently of gate 2 and the automatic switch. When
-the task run list includes 08e, every
-remaining insight, minor/nit included, is offered with an empty selection; prior reports
+verification, the pinned review producer and 08e appear in that order before gate 3
+and gate 2 also precedes gate 3, every remaining insight, minor/nit included, is offered
+with an empty selection and prior reports
 are also available for explicit revisits. Form pages contain at most `INSIGHTS_AT_GATE`
 choices. Changing `insightPage` and submitting browses without an editor or commit,
 clears the page's selection and states the omitted count. Manual 08e uses the same

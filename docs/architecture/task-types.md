@@ -1649,7 +1649,8 @@ with it.
   `custom-tool-invalid`, `custom-tools-switched-off` and `custom-tools-no-signing-key`. The refusal
   names the first failing step in id order (its title on one line, tool names cut to 64 characters,
   8 listed then "and N more" when listed). Every declared tool counts as required.
-  Retry at an existing step, step Retry and manual Resume (owner, admin or step) check the same
+  Retry at an existing step, step Retry, Retry with AI, a CLI change that re-runs a failed or
+  parked step and manual Resume (owner, admin or step) check the same
   signing key before changing state. On those paths the worker still handles tool validation and
   the switch. It checks its own key at dispatch, including on auto-resume. A refusal leaves the task
   unchanged and queues nothing. A deferred create waits for Start to check the key. A repeat Start
