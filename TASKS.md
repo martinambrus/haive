@@ -217,7 +217,7 @@ Members (their text stays in the parent blocks): T666 item 2 (a paused task stil
 
 ### T1071 · Parked audit bundle: global knowledge base settings and actions
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T22:26Z · in review #2000 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2000 8254301e8 00:12:00Z (install: libs, then api, web, worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T664 item 15 (the RAG playground is silent when the global DSN is refused), T577 (an admin's Ollama URL and embed model are stored untrimmed), T582 item 1 (an admin's Cancel on another user's enrichment is dead).
 
