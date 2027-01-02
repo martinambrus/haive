@@ -125,7 +125,7 @@ async function syncTypedBase(
   repositoryId: string | null,
 ): Promise<SyncBaseApply> {
   const skipped = (
-    reason: 'fetch' | 'compare' | 'deepen' | 'diverged',
+    reason: 'fetch-failed' | 'compare' | 'deepen' | 'diverged',
     message: string,
     behindBy = 0,
   ): SyncBaseApply => {
@@ -142,7 +142,7 @@ async function syncTypedBase(
         { taskId: ctx.taskId, base, ...fetch.credentialFailure },
         'sync base: credential load failed',
       );
-    return skipped('fetch', `fetch failed: ${fetch.error || 'unknown'}`);
+    return skipped('fetch-failed', `fetch failed: ${fetch.error || 'unknown'}`);
   }
 
   const local = await gitRun(ctx.repoPath, [
