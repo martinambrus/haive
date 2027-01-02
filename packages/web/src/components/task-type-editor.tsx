@@ -60,7 +60,7 @@ import {
 } from '@/lib/derived-task-type-form';
 import { useDerivedPreview } from '@/lib/use-derived-preview';
 import { TaskTypeDuplicateAction } from './task-type-duplicate-action';
-import { DerivedTaskTypeChanges } from './derived-task-type-changes';
+import { derivedChangeLimitMessage, DerivedTaskTypeChanges } from './derived-task-type-changes';
 import { InlineMarkdown } from './markdown/inline-markdown';
 import {
   carriedJudging,
@@ -763,7 +763,11 @@ export function TaskTypeEditor({
                 onRemove: editableFields.includes('changes')
                   ? (stepId: string) => {
                       const next = removeDerivedStep({ changes, stepId, typeSlug, promptSteps });
-                      if (next.changes.length > MAX_DERIVED_CHANGES) return;
+                      if (next.changes.length > MAX_DERIVED_CHANGES) {
+                        const reason = derivedChangeLimitMessage();
+                        setSaveError(reason);
+                        return reason;
+                      }
                       touch();
                       setChanges(next.changes);
                       setPromptSteps(next.promptSteps);

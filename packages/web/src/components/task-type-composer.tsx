@@ -60,7 +60,7 @@ interface TaskTypeComposerProps {
   /** Derived path order stays read-only; palette actions append overlay operations. */
   overlay?: {
     onInsert?: (target: string, step: string) => void;
-    onRemove?: (step: string) => void;
+    onRemove?: (step: string) => string | void;
     limitsEditable: boolean;
   };
   dataRoleBindings?: DataRoleBindingsDraft;
@@ -321,7 +321,6 @@ export function TaskTypeComposer({
   function commit(next: string[], message: string, focusTo?: { index: number; kind: FocusKind }) {
     if (next === stepIds) return;
     if (overlay) {
-      for (const id of stepIds ?? []) if (!next.includes(id)) overlay.onRemove?.(id);
       for (const [index, id] of next.entries())
         if (!stepIds?.includes(id)) overlay.onInsert?.(next[index - 1] ?? '', id);
       setAnnouncement(message);
@@ -370,6 +369,13 @@ export function TaskTypeComposer({
   function remove(index: number) {
     const id = stepIds![index]!;
     const next = removeStep(stepIds!, index);
+    if (overlay && !next.includes(id)) {
+      const refusal = overlay.onRemove?.(id);
+      if (refusal) {
+        setAnnouncement(refusal);
+        return;
+      }
+    }
     commit(next, `Removed ${stepLabel(id, entries)}`, {
       index: Math.min(index, next.length - 1),
       kind: 'remove',

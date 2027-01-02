@@ -1235,7 +1235,10 @@ The base and strategy are immutable after creation. Module manifests remain stat
 `derivedChangesSchema` accepts strict `{replace, with}`, `{insertAfter, step}` and `{remove}`
 operations. Extra keys, invalid namespaced IDs and IDs over 128 characters are refused. An empty
 overlay is legal. All HTTP routes use the fixed `MAX_DERIVED_CHANGES` (64), never a request-supplied
-bound; small injected bounds exist for controls only. Operations apply sequentially to actual IDs:
+bound. Small injected bounds exist for controls only. Removing a base step adds a change.
+At the limit the editor disables Add change and explains how to reuse or delete a change.
+A refused removal keeps the prompt editor open and announces the same limit. Removing
+an insertion can still free a slot. Operations apply sequentially to actual IDs:
 
 - `applied` changes the list. A target known on another base path is `path-absent`; a target absent
   from the whole base and not earlier introduced is `stale-target`. Both skip without inferred renames.
