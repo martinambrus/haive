@@ -134,6 +134,56 @@ describe('08 global entries and descriptions', () => {
     },
   );
 
+  it('keeps same-id topics in separate local categories and retains canonical names on scan failure', async () => {
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const out = await apply(
+      {
+        entries: [
+          entry(),
+          entry({ category: 'best_practice', title: 'Link to SVG' }),
+          entry({ id: 'rules', category: 'general', canonical: 'CODING_STANDARDS' }),
+        ],
+      },
+      { selectedTopics: ['no-inline-svg', 'rules'] },
+    );
+
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(out.written.map((row) => path.relative(kb, row.filePath))).toEqual([
+      'ANTI_PATTERNS/drupal-mistakes.md',
+      'BEST_PRACTICES/drupal-best-practices.md',
+      'CODING_STANDARDS.md',
+    ]);
+    expect(await readFile(out.written[0]!.filePath, 'utf8')).toContain('# No inline SVG');
+    expect(await readFile(out.written[1]!.filePath, 'utf8')).toContain('# Link to SVG');
+  });
+
+  it('leaves unversioned topics local without a failed global decision when the scan fails', async () => {
+    const snapshot = { ...detected };
+    const output = { entries: [entry({ tech: 'missing' }), entry({ id: 'portable' })] };
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    await knowledgeAcquisitionStep.prepareForm!(ctx(), snapshot, output);
+    expect.soft(snapshot.__globalTopics).toEqual([false, 'failed']);
+
+    const out = await apply(output, {}, ctx(), structuredClone(snapshot));
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(out.degradedNote).toBeUndefined();
+    expect(out.written[0]!.filePath).toMatch(/ANTI_PATTERNS\/missing-mistakes\.md$/);
+  });
+
+  it('keeps both failed drafts in their local file when they share a technology and category', async () => {
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const out = await apply(
+      { entries: [entry(), entry({ id: 'other', title: 'Avoid duplicate markup' })] },
+      { selectedTopics: ['no-inline-svg', 'other'] },
+    );
+    const file = path.join(repo, '.haive-data/knowledge_base/ANTI_PATTERNS/drupal-mistakes.md');
+    expect(out.written.map((row) => row.filePath)).toEqual([file, file]);
+    const content = await readFile(file, 'utf8');
+    expect(content).toContain('# No inline SVG');
+    expect(content).toContain('# Avoid duplicate markup');
+  });
+
   it('keeps a failed form check local even after recovery and a missing earlier body', async () => {
     const context = ctx();
     const warn = vi.spyOn(context.logger, 'warn');

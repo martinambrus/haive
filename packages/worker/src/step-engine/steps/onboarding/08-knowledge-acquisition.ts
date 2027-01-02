@@ -1521,10 +1521,17 @@ async function topicRouting(
 
   async function promotionFacets(e: KbEntry): Promise<GlobalKbFacets | null | 'failed'> {
     if (!isGlobalCandidate(e)) return null;
-    if (symbols === 'failed') return symbols;
     const facets = isGlobalTechCategory(e.category)
       ? techAnchorFacets(e.tech, e.facets ?? {}, detected)
       : defaultGlobalFacets(e, detected);
+    if (!hasInstalledVersionAnchor(facets, detected)) {
+      logger?.info(
+        { entryId: e.id, tech: e.tech ?? null },
+        'kb: kept local (no installed version to anchor a global entry)',
+      );
+      return null;
+    }
+    if (symbols === 'failed') return symbols;
     const description = typeof e.description === 'string' ? e.description : undefined;
     const sectionsText = [
       ...(description ? [description] : []),
@@ -1537,13 +1544,6 @@ async function topicRouting(
       logger?.info(
         { entryId: e.id, repoRef: ownRef ?? null, repoSymbol: symRef ?? null },
         "kb: kept local (depends on this repo's custom code/symbol)",
-      );
-      return null;
-    }
-    if (!hasInstalledVersionAnchor(facets, detected)) {
-      logger?.info(
-        { entryId: e.id, tech: e.tech ?? null },
-        'kb: kept local (no installed version to anchor a global entry)',
       );
       return null;
     }
@@ -1642,14 +1642,24 @@ export interface RoutedEntry {
   key: string;
 }
 
-/** Dedupes by (bucket, key) — first entry wins when the LLM emits two with the same canonical/tech. */
-export function routeEntries(entries: KbEntry[]): RoutedEntry[] {
+function routeKey(r: RoutedEntry): string {
+  return `${r.bucket}:${r.key}`;
+}
+
+/** The first local suggestion wins each slot. Failed promotions must not displace
+ *  that suggestion or each other, so they share the page at the same local path. */
+export function routeEntries(
+  entries: KbEntry[],
+  failedPromotions?: ReadonlySet<KbEntry>,
+): RoutedEntry[] {
   const out: RoutedEntry[] = [];
   const seen = new Set<string>();
   const push = (r: RoutedEntry) => {
-    const k = `${r.bucket}:${r.key}`;
-    if (seen.has(k)) return;
-    seen.add(k);
+    if (!failedPromotions?.has(r.entry)) {
+      const k = routeKey(r);
+      if (seen.has(k)) return;
+      seen.add(k);
+    }
     out.push(r);
   };
   for (const entry of entries) {
@@ -2022,7 +2032,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       } = await resolveBodies(ctx.repoPath, [entry], notBefore);
       if (entry.bodyPath) counts[entry.id] = topic?.sections.length ?? 0;
       // A body missing now may be available by apply. It cannot bypass the failed scan.
-      if (scanFailed && isGlobalCandidate(entry)) {
+      if (!topic && scanFailed && isGlobalCandidate(entry)) {
         globalTopics.push('failed');
         continue;
       }
@@ -2250,13 +2260,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       chosen.some((e) => !e.globalCheckFailed && isGlobalCandidate(e)) ||
       placements.some((p) => isGlobalRoutedPlacement(p) && rerouteSet.has(p.path));
     // Take the source snapshot before even creating the KB or restoring a prior re-route.
-    const { references, promotionFacets, scanFailed } = await topicRouting(
+    const { references, promotionFacets, scanFailed, failed } = await topicRouting(
       ctx,
       detected,
       hasCandidates,
       ctx.logger,
     );
-    let citationScanFailed = scanFailed;
+    let citationScanFailed = false;
     await ensureDirNoFollow(ctx.repoPath, KB_DIR);
 
     // Restore original local bytes before purging drafts, including after a later apply failure.
@@ -2386,6 +2396,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       if (handledSrc.has(src.relPath)) continue;
       if (isGlobalRoutedPlacement(p) && rerouteSet.has(p.path)) {
         if (scanFailed) {
+          citationScanFailed = true;
           handledSrc.add(src.relPath);
           takenDest.add(src.relPath);
           continue;
@@ -2539,20 +2550,15 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       // tech_pattern/general entries, stay local).
       const globalChosen: { entry: KbEntry; facets: GlobalKbFacets }[] = [];
       const localChosen: KbEntry[] = [];
+      const failedPromotions = new Set<KbEntry>();
       for (const e of chosen) {
-        const facets = e.globalCheckFailed ? 'failed' : await promotionFacets(e);
+        const facets = e.globalCheckFailed ? 'failed' : await promotionFacets(e).catch(failed);
         if (facets === 'failed') {
           citationScanFailed = true;
-          // Several proposed drafts can share a technology. Give each its own
-          // topic file so a failed scan cannot displace an existing standard.
-          localChosen.push({ ...e, category: 'general', canonical: undefined });
-          continue;
+          failedPromotions.add(e);
         }
-        if (!facets) {
-          localChosen.push(e);
-          continue;
-        }
-        globalChosen.push({ entry: e, facets });
+        if (facets && facets !== 'failed') globalChosen.push({ entry: e, facets });
+        else localChosen.push(e);
       }
 
       // Global-routed entries become DRAFT rows in the cross-repo KB and are NEVER
@@ -2588,14 +2594,15 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
 
       // Local entries (incl. demotions): written into the canonical repo KB layout,
       // never overwriting an existing/re-placed file.
-      const routed = routeEntries(localChosen);
-      for (const r of routed) {
+      const routed = routeEntries(localChosen, failedPromotions);
+      const saved = new Set<RoutedEntry>();
+      for (const page of Map.groupBy(routed, routeKey).values()) {
+        const r = page[0]!;
         const checked = sanitizeKbRelPath(r.relPath);
         if (!checked.ok) {
           ctx.logger.warn({ relPath: r.relPath, reason: checked.reason }, 'kb gap entry refused');
           continue;
         }
-        const filePath = path.join(kbDir, r.relPath);
         // `create-exclusive` IS the "preserve an existing file" rule — race-free, no separate probe,
         // and EEXIST covers a DANGLING link, which the `pathExists` probe read as absent and then
         // wrote through.
@@ -2603,7 +2610,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           await writeNoted(
             ctx,
             `${KB_DIR}/${r.relPath}`,
-            entryToMarkdown(r.entry),
+            page.map(({ entry }) => entryToMarkdown(entry)).join('\n'),
             '08',
             'create-exclusive',
           );
@@ -2621,8 +2628,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           ctx.logger.warn({ err, relPath: r.relPath }, 'kb gap entry refused');
           continue;
         }
-        written.push({ id: r.entry.id, filePath, source: 'llm' });
+        for (const topic of page) saved.add(topic);
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${r.relPath}`] });
+      }
+      // Report every saved topic in selection order even when several share one page.
+      for (const r of routed) {
+        if (saved.has(r)) {
+          written.push({ id: r.entry.id, filePath: path.join(kbDir, r.relPath), source: 'llm' });
+        }
       }
     } else {
       // No LLM gap entries: write stubs from any manual topics the user entered
