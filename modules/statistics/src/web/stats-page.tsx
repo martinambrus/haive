@@ -854,7 +854,12 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                       className="grid grid-cols-[7rem_1fr_5.5rem] items-center gap-3"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs text-neutral-300">{p.provider}</div>
+                        <div className="text-xs text-neutral-300">
+                          {p.provider}
+                          {p.authMode === null && p.provider !== NO_PROVIDER_LABEL
+                            ? ' (deleted provider)'
+                            : ''}
+                        </div>
                         <div className="font-mono text-[10px] text-neutral-400">
                           {formatTokensAtLeast(p.tokens.totalTokens, p.tokens.outputUnknownRuns)}
                         </div>
@@ -907,7 +912,12 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                       key={JSON.stringify([p.provider, p.authMode])}
                       className="border-t border-neutral-800"
                     >
-                      <td className="py-2 text-neutral-200">{p.provider}</td>
+                      <td className="py-2 text-neutral-200">
+                        {p.provider}
+                        {p.authMode === null && p.provider !== NO_PROVIDER_LABEL
+                          ? ' (deleted provider)'
+                          : ''}
+                      </td>
                       <td className="py-2 text-right font-mono text-neutral-300">
                         {formatCount(p.invocations)}
                       </td>

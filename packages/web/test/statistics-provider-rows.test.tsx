@@ -63,3 +63,27 @@ it('limits the exclusive-input warning to unidentified deleted providers', async
     screen.getByText(/Only unidentified deleted providers are treated as exclusive/),
   ).toBeTruthy();
 });
+
+function row(authMode: string | null): StatsProviderUsage {
+  return {
+    provider: 'gemini',
+    authMode,
+    costBasis: authMode === null ? 'unknown' : 'subscription',
+    invocations: 1,
+    inputTokens: 100,
+    outputTokens: 10,
+    outputUnknownRuns: 0,
+    cacheReadTokens: 80,
+    cacheCreationTokens: 0,
+    tokens,
+    costUsd: 0,
+    notionalCostUsd: 1,
+    costSource: 'computed',
+    unpricedInvocations: 0,
+  };
+}
+it('distinguishes a recovered CLI from the same linked CLI in both provider lists', async () => {
+  await show([row('subscription'), row(null)]);
+  expect(screen.getAllByText('gemini (deleted provider)')).toHaveLength(2);
+  expect(screen.getAllByText('gemini', { exact: true })).toHaveLength(2);
+});
