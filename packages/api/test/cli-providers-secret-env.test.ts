@@ -1623,6 +1623,10 @@ it('creates a restricted native default, saves its key, disables and renames it'
   expect(await keyOnly.json()).toMatchObject({ error: expect.stringContaining('network policy') });
   expect(fake.rows(schema.cliProviderSecrets)).toEqual(secretsBefore);
   expect(fake.rows(schema.cliProviders)[0]!.authGeneration).toBe(generationBefore);
+  const cloned = await send('POST', `/${saved.id}/clone`, {});
+  expect(cloned.status).toBe(400);
+  expect(await cloned.json()).toMatchObject({ error: expect.stringContaining('network policy') });
+  expect(fake.rows(schema.cliProviders)).toHaveLength(1);
 });
 
 it.each(['PATCH', 'POST'])(

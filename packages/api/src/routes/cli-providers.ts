@@ -1638,6 +1638,14 @@ cliProviderRoutes.post('/:id/clone', requireNewWorkAllowed, async (c) => {
   if (source.cliVersion) assertCliVersionToken(source.cliVersion);
   assertOllamaHasModel(source.name, source.model);
   await assertOllamaSaveAllowed(c.get('userRole'), source);
+  // A clone copies the stored key with these settings, so it is refused as create is.
+  if (hasMuseCodeDestinationOverride(source)) {
+    throw new HttpError(
+      400,
+      'Muse Code network policy or endpoint/config overrides are not verified',
+      'muse_code_destination_override',
+    );
+  }
 
   const newLabel = await nextAvailableCloneLabel(db, userId, source.label);
 

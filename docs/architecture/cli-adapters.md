@@ -916,7 +916,7 @@ Native `--base-url`, `-c`/`--config`, `--provider` and `--preset` overrides and 
 are refused rather than resolving unmeasured precedence. Duplicate/equals forms refuse too.
 The PATCH guard runs on the final settings under the existing provider row lock whenever a save
 changes env, arguments, network policy or egress domains or types a key, so disable and rename always
-pass; create refuses the same overrides before any write, and a new muse-code row defaults to
+pass; create and clone refuse the same overrides before any write, and a new muse-code row defaults to
 network mode `none` (its adapter hosts stay reachable). The secret POST
 also checks the locked arguments/env before any audit or key write. Execution checks stored
 settings again before decrypting secrets and the adapter checks invocation extra env. Errors name
