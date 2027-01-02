@@ -324,6 +324,29 @@ describe('08 global entries and descriptions', () => {
     expect(out.degradedNote).not.toContain('tried');
   });
 
+  it.each(['placements', 'updates'])(
+    'protects an unlisted vendor page from %s with EEXIST',
+    async (kind) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      const dest = 'TECH_PATTERNS/vendor/INDEX.md';
+      await mkdir(path.dirname(path.join(kb, dest)), { recursive: true });
+      await writeFile(path.join(kb, dest), '# Keep me');
+      await writeFile(path.join(kb, 'old.md'), '# Original');
+      const spy = vi.spyOn(fsSafe, 'writeFileNoFollow');
+      const out = await apply({
+        [kind]: [{ ...local, path: 'old.md', category: 'tech_pattern', tech: 'vendor' }],
+      });
+
+      expect.soft(await readFile(path.join(kb, dest), 'utf8')).toBe('# Keep me');
+      const attempt = spy.mock.calls.findIndex(([, rel]) => rel.endsWith(dest));
+      expect(attempt).toBeGreaterThanOrEqual(0);
+      await expect(spy.mock.results[attempt]!.value).rejects.toMatchObject({ code: 'EEXIST' });
+      expect(await readFile(path.join(kb, 'old.md'), 'utf8')).toBe('# Original');
+      expect(out.degradedNote).toContain(dest);
+      expect(out.written).toEqual([]);
+    },
+  );
+
   it('saves the selected topic locally when global promotion returns null', async () => {
     h.promote.mockResolvedValueOnce(null);
     const out = await apply({ entries: [entry()] });
