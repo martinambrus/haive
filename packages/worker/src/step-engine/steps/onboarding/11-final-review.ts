@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { lstatNoFollow, readdirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
-import type { FormSchema } from '@haive/shared';
+import { normalizeContent, sha256Hex, type FormSchema } from '@haive/shared';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import { closesFence, fenceOpener } from '@haive/shared/markdown-fences';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -26,6 +26,7 @@ interface FinalReviewDetect {
 interface FinalReviewApply {
   acknowledged: boolean;
   reviewPath: string;
+  reviewHash: string;
   source: 'llm' | 'template';
 }
 
@@ -262,6 +263,7 @@ export const finalReviewStep: StepDefinition<FinalReviewDetect, FinalReviewApply
     return {
       acknowledged: !!values.acknowledged,
       reviewPath,
+      reviewHash: sha256Hex(normalizeContent(markdown)),
       source,
     };
   },

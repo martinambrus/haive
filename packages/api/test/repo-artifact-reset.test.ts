@@ -1003,6 +1003,18 @@ describe('collectWrittenCliContent', () => {
     expect(entries.has('.claude/commands')).toBe(false);
   });
 
+  it('drops the earlier review claim when a later run recorded only a path', () => {
+    const stepId = '11-final-review';
+    const { entries } = collectWrittenCliContent(
+      [
+        { stepId, output: { reviewHash: sha256Hex('# Earlier review\n') } },
+        { stepId, output: { reviewPath: '/repo/.claude/onboarding-review.md' } },
+      ],
+      [],
+    );
+    expect(entries.has('.claude/onboarding-review.md')).toBe(false);
+  });
+
   it('claims a legacy RTK.md with the body 07 wrote there, for want of a recorded hash', async () => {
     const { entries } = collectWrittenCliContent(wrote(...LEGACY_RTK_MD_PATHS), []);
 
@@ -1038,6 +1050,41 @@ describe('collectWrittenCliContent', () => {
 });
 
 describe('resetOnboardingArtifacts', () => {
+  const review = '.claude/onboarding-review.md';
+  const original = '# Review\n\nReady.\n';
+  const reviewHash = sha256Hex(normalizeContent(original));
+
+  it.each([
+    { state: 'unchanged', body: original, hash: reviewHash, reason: null },
+    {
+      state: 'edited',
+      body: original + 'My note.\n',
+      hash: reviewHash,
+      reason: 'edited since Haive wrote it',
+    },
+    { state: 'unhashed', body: original, hash: undefined, reason: 'no record that Haive wrote it' },
+  ])('resets an $state final review using the recorded hash', async ({ body, hash, reason }) => {
+    const root = await repo('reset-review-');
+    await mkdir(path.join(root, '.claude'));
+    const reviewPath = path.join(root, review);
+    await writeFile(reviewPath, body);
+    const output = { reviewPath, reviewHash: hash };
+    const written = collectWrittenCliContent([{ stepId: '11-final-review', output }], []);
+    const { removed, skipped } = await resetOnboardingArtifacts(root, {
+      writtenHashes: new Map(),
+      haiveDirs: written.dirs,
+      haiveEntries: written.entries,
+    });
+
+    if (reason === null) {
+      expect(removed).toContain(review);
+      expect(await exists(root, review)).toBe(false);
+    } else {
+      expect(skipped).toContainEqual({ path: review, reason });
+      expect(await readFile(reviewPath, 'utf8')).toBe(body);
+    }
+  });
+
   /** A run whose 07 wrote the legacy RTK.md files, as the route reads its record. */
   const withLegacyRtk = () => {
     const base = provenance();
@@ -1714,6 +1761,26 @@ describe('resetOnboardingArtifacts', () => {
       reason: 'edited since Haive wrote it',
     });
     expect(await exists(root, '.claude/workflow-config.json')).toBe(true);
+  });
+
+  it('labels each kept quarantine by its directory name', async () => {
+    const root = await repo('reset-quarantines-');
+    const labels = [
+      ['agents-legacy', 'quarantined agents'],
+      ['skills-legacy', 'quarantined skills'],
+      ['other-legacy', 'kept because the name ends in -legacy'],
+    ] as const;
+    for (const [name] of labels) {
+      await mkdir(path.join(root, '.claude', name), { recursive: true });
+    }
+
+    const { skipped } = await resetOnboardingArtifacts(root, provenance());
+
+    for (const [name, reason] of labels) {
+      const rel = `.claude/${name}`;
+      expect(skipped).toContainEqual({ path: rel, reason });
+      expect(await exists(root, rel)).toBe(true);
+    }
   });
 
   it('keeps the quarantine and mcp_settings.json, and says so', async () => {
