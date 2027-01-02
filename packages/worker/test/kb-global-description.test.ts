@@ -248,6 +248,51 @@ describe('08 global entries and descriptions', () => {
     },
   );
 
+  it('does not resume a competing move onto an identical ticked source', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const target = 'ARCHITECTURE.md';
+    for (const name of [target, 'other.md']) await writeFile(path.join(kb, name), '# Same');
+    const out = await apply(
+      {
+        placements: [
+          { path: 'other.md', canonical: 'ARCHITECTURE' },
+          { path: target, scope: 'global' },
+        ],
+      },
+      { rerouteGlobal: [target] },
+    );
+
+    expect(h.promote).toHaveBeenCalledOnce();
+    expect(out.removedPaths).toEqual(['.haive-data/knowledge_base/ARCHITECTURE.md']);
+    expect(await readFile(path.join(kb, 'other.md'), 'utf8')).toBe('# Same');
+  });
+
+  it('protects a resumed destination from a later update and placement', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const target = 'ARCHITECTURE.md';
+    const content = '# Page\n\n## Rule\n\nSaved\n';
+    await writeFile(path.join(kb, target), content);
+    await writeFile(path.join(kb, 'old.md'), '# Original');
+    const out = await apply({
+      updates: [
+        {
+          path: 'old.md',
+          canonical: 'ARCHITECTURE',
+          title: 'Page',
+          sections: [{ heading: 'Rule', body: 'Saved' }],
+        },
+        { ...local, path: target },
+      ],
+      placements: [{ path: target, canonical: 'API_REFERENCE' }],
+    });
+
+    expect(out.removedPaths).toEqual(['.haive-data/knowledge_base/old.md']);
+    expect(await readFile(path.join(kb, target), 'utf8')).toBe(content);
+    expect(out.degradedNote).toMatch(/not saved.*ARCHITECTURE\.md.*reserved for a move/);
+  });
+
   it.each(['updates', 'placements'])(
     'completes interrupted %s only for identical bytes',
     async (kind) => {
