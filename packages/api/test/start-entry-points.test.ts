@@ -50,7 +50,8 @@ describe('start entry points', () => {
     expect(calls).toEqual({
       'packages/api/src/lib/spawn-plan-task.ts': 2,
       'packages/api/src/routes/global-kb.ts': 1,
-      'packages/api/src/routes/plan.ts': 2,
+      // Order starts only the sequence task its own transaction created; a reused open one is not restarted.
+      'packages/api/src/routes/plan.ts': 3,
       'packages/api/src/routes/task-type-drafts.ts': 1,
       'packages/api/src/routes/tasks/index.ts': 3,
       'packages/api/src/routes/upgrades.ts': 1,

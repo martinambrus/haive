@@ -1109,8 +1109,8 @@ planRoutes.delete('/:id/plan', async (c) => {
   const { userId, repositoryId, repo } = await requireOwnedRepo(c);
   const db = getDb();
 
-  const loadOpenTasks = (reader: DbOrTx) =>
-    reader
+  const loadOpenTasks = (handle: DbOrTx) =>
+    handle
       .select({ id: schema.tasks.id, title: schema.tasks.title, type: schema.tasks.type })
       .from(schema.tasks)
       .where(
