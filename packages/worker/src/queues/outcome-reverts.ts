@@ -21,6 +21,8 @@ interface Landing {
   taskId: string;
   sha: string;
   paths: string[] | null;
+  /** Undefined for a single change, null when the required comparison is unavailable. */
+  lastOwn?: string | null;
   branch?: string;
 }
 
@@ -40,11 +42,31 @@ async function recentLandings(db: Database, since: Date, now: Date) {
     storagePath: repositories.storagePath,
     localPath: repositories.localPath,
     branch: repositories.branch,
+    commitSha: tasks.commitSha,
+    // Gate outputs cover older tasks. Delivery events also survive a reset that
+    // overwrites a gate row. DAG commits can precede even the first gate commit.
+    compareTip: sql<boolean>`exists (
+      select 1 from ${schema.taskDagPlans} as plan
+      where plan.task_id = ${tasks.id} and plan.mode = 'dag'
+    ) or exists (
+      select 1 from ${taskSteps} as gate
+      where gate.task_id = ${tasks.id} and gate.step_id = '10-gate-3-commit'
+        and gate.output->'committed' = 'true'::jsonb offset 1
+    ) or exists (
+      select 1 from ${taskEvents} as delivery
+      where delivery.task_id = ${tasks.id} and delivery.event_type = 'change_size.delivered'
+        and delivery.payload->>'outcome' = 'committed' offset 1
+    )`,
   };
   const ready = and(eq(repositories.id, tasks.repositoryId), eq(repositories.status, 'ready'));
   const groups = new Map<string, Checkout & { landings: Landing[] }>();
   function add(
-    row: Checkout & { taskId: string; changedPaths: string[] | null },
+    row: Checkout & {
+      taskId: string;
+      changedPaths: string[] | null;
+      commitSha: string | null;
+      compareTip: boolean;
+    },
     value: unknown,
     at: Date | null,
     branch?: string,
@@ -58,7 +80,8 @@ async function recentLandings(db: Database, since: Date, now: Date) {
       return;
     }
     const group = groups.get(row.repositoryId) ?? { ...row, landings: [] as Landing[] };
-    group.landings.push({ taskId: row.taskId, sha, paths, branch });
+    const lastOwn = row.compareTip ? (fullCommitSha(row.commitSha) ?? null) : undefined;
+    group.landings.push({ taskId: row.taskId, sha, paths, branch, lastOwn });
     groups.set(row.repositoryId, group);
   }
 
@@ -104,7 +127,6 @@ async function recentLandings(db: Database, since: Date, now: Date) {
       ...checkout,
       stepId: taskSteps.stepId,
       endedAt: taskSteps.endedAt,
-      commitSha: tasks.commitSha,
       output: taskSteps.output,
       previewPaths: sql<string[] | null>`${taskSteps.detectOutput}->'commitPreview'->'paths'`,
       detectedBranch: sql<string | null>`${taskSteps.detectOutput}->>'branch'`,
@@ -158,7 +180,7 @@ function offlineGit(cwd: string, signal: AbortSignal, limits = GIT_LIMITS) {
 
 type Git = ReturnType<typeof offlineGit>;
 
-async function coversTask(git: Git, { sha, paths }: Landing) {
+async function coversTask(git: Git, { sha, paths, lastOwn }: Landing, forward: string) {
   // A merge records the entire change against its first parent. A rebased tip
   // can be just the KB commit, even when the forge calls it a merge.
   const parents = (await git(['rev-list', '--parents', '-1', sha, '--']))
@@ -167,6 +189,13 @@ async function coversTask(git: Git, { sha, paths }: Landing) {
     .slice(1);
   if (parents.length > 1) return true;
   if (!parents.length || !Array.isArray(paths) || !paths.length) return false;
+  // Two rounds can edit exactly the same files. A rebase changes the SHA but
+  // can still leave only the last round's patch at the tip.
+  if (lastOwn !== undefined) {
+    if (!lastOwn || lastOwn === sha) return false;
+    const lastPatch = await patchId(git, lastOwn, false);
+    if (!lastPatch || lastPatch === forward) return false;
+  }
   const names = await git([
     'diff-tree',
     '-r',
@@ -295,7 +324,7 @@ async function scan(
         log.debug({ taskId: target.taskId }, 'Outcome has no readable history boundary');
         return [];
       }
-      const key = JSON.stringify([target.taskId, target.sha, previous?.id, target.paths]);
+      const key = JSON.stringify({ ...target, previousId: previous?.id });
       if (tip === boundary || (resume && !resume.pending.has(key))) return [];
       return [{ target, previous, boundary, key }];
     });
@@ -342,13 +371,13 @@ async function scan(
           log.debug({ taskId }, 'Outcome boundary is absent from fetched default branch history');
           continue;
         }
-        if (!(await coversTask(git, target))) {
-          log.debug({ taskId, sha }, 'Landing does not establish coverage of the task paths');
+        const forward = await patchId(git, sha, false);
+        if (!forward || !(await coversTask(git, target, forward))) {
+          log.debug({ taskId, sha }, 'Landing does not establish coverage of the whole task');
           continue;
         }
         const inverse = await patchId(git, sha, true);
-        const forward = await patchId(git, sha, false);
-        if (!inverse || !forward || inverse === forward) {
+        if (!inverse || inverse === forward) {
           log.debug({ taskId }, 'Landing has no distinguishable patch direction');
           continue;
         }

@@ -26,6 +26,8 @@ let squashRevert: string;
 let reapplied: string;
 let revertedAgain: string;
 let indented: string;
+let lastOwn: string;
+let rebasedTip: string;
 
 async function checkoutAt(sha: string) {
   const local = await mkdtemp(join(tmpdir(), 'outcome-copy-'));
@@ -104,6 +106,14 @@ beforeAll(async () => {
   git('revert', '--no-edit', indented);
   git('checkout', '-q', 'indent');
   await indent(8);
+  git('checkout', '-qb', 'two-rounds', undone);
+  await add('a.ts', 'C1');
+  await writeFile(join(root, 'a.ts'), 'content\nfix\n');
+  git('commit', '-qam', 'C2');
+  lastOwn = git('rev-parse', 'HEAD');
+  git('rebase', '-q', squashRevert);
+  rebasedTip = git('rev-parse', 'HEAD');
+  git('revert', '--no-edit', rebasedTip);
   git('checkout', '-q', 'side');
 });
 afterAll(async () => rm(root, { force: true, recursive: true }));
@@ -114,6 +124,8 @@ function fixture(enabled = true, storagePath = root, branch = 'side') {
   claim.mockReset().mockResolvedValue('OK');
   const repo = {
     changedPaths: null as string[] | null,
+    commitSha: null as string | null,
+    compareTip: false,
     repositoryId: 'repo',
     storagePath,
     localPath: null,
@@ -293,6 +305,43 @@ it('requires a recorded push for local landings, even when the task has a commit
     expect.arrayContaining(['done', '11a-gate-4-push', '99-run-app-ready']),
   );
   expect(queries[1]!.sql).toContain(`"output"->'pushed' = 'true'::jsonb`);
+  for (const { sql } of queries) {
+    expect(sql).toContain('"tasks"."commit_sha"');
+    expect(sql).toContain("gate.step_id = '10-gate-3-commit'");
+    expect(sql).toContain("gate.output->'committed' = 'true'::jsonb");
+    expect(sql).toContain("delivery.event_type = 'change_size.delivered'");
+    expect(sql).toContain("delivery.payload->>'outcome' = 'committed'");
+    expect(sql.match(/offset 1/g)).toHaveLength(2);
+    expect(sql).toContain("plan.mode = 'dag'");
+  }
+});
+
+it('skips a rebased fix to the same file and refuses missing last commits', async () => {
+  const local = await checkoutAt('two-rounds');
+  try {
+    expect(rebasedTip).not.toBe(lastOwn);
+    const { events, pushes, run, writes } = fixture(true, local);
+    pushes.length = 0;
+    events.length = 1;
+    const task = events[0]!;
+    task.changedPaths = ['a.ts'];
+    task.payload.landedSha = rebasedTip;
+    for (const commitSha of [lastOwn, null, 'f'.repeat(40)]) {
+      events.push({ ...task, taskId: 'multi-' + commitSha, compareTip: true, commitSha });
+    }
+    await run();
+    expect([...writes.values()].map((row) => row.taskId)).toEqual(['pr']);
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
+});
+
+it('skips the last direct push of a multi-commit task', async () => {
+  const { events, pushes, run, writes } = fixture();
+  events.length = 0;
+  pushes[0]!.compareTip = true;
+  await run();
+  expect(writes.size).toBe(0);
 });
 
 it.each([
@@ -307,7 +356,12 @@ it.each([
       const { events, pushes, run, writes } = fixture(true, local);
       pushes.length = 0;
       events.length = 1;
-      Object.assign(events[0]!, { changedPaths: paths, payload: { landedSha: landed() } });
+      Object.assign(events[0]!, {
+        changedPaths: paths,
+        payload: { landedSha: landed() },
+        compareTip: landed() === squash,
+        commitSha: kbTip,
+      });
       await run();
       expect(writes.size).toBe(expected ? 1 : 0);
     } finally {
@@ -462,6 +516,8 @@ it('resolves supersession for this task independently of the landing window', as
             root,
             null,
             'trunk',
+            null,
+            false,
             'outcome.merged',
             { landedSha: merge },
             '2026-12-01 00:00:00',
