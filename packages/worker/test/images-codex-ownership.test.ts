@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
@@ -168,4 +169,29 @@ it('tracks the probe before spawn and between version and auth effects', async (
     ['auth in flight', 2],
     ['settled', 0],
   ]);
+});
+
+it('marks plain provider headers private in Test', async () => {
+  const value = randomBytes(12).toString('hex');
+  const row = { ...provider('subscription'), envVars: { ANTHROPIC_CUSTOM_HEADERS: value } };
+  seam.spawn.mockResolvedValueOnce({ exitCode: 0, stdout: 'codex fixture', stderr: '' });
+  await probeCliPath(db, cliAdapterRegistry.get('codex'), row);
+  const spec = seam.spawn.mock.calls.at(-1)![0] as {
+    env: Record<string, string>;
+    privateEnvNames: string[];
+  };
+  expect(spec.env.ANTHROPIC_CUSTOM_HEADERS === value).toBe(true);
+  expect(spec.privateEnvNames).toContain('ANTHROPIC_CUSTOM_HEADERS');
+});
+
+it('marks plain provider headers private in the Test version probe', async () => {
+  const value = randomBytes(12).toString('hex');
+  const row = { ...provider('subscription'), envVars: { ANTHROPIC_CUSTOM_HEADERS: value } };
+  await probeCliPath(db, cliAdapterRegistry.get('codex'), row);
+  const spec = seam.spawn.mock.calls[0]![0] as {
+    env: Record<string, string>;
+    privateEnvNames: string[];
+  };
+  expect(spec.env.ANTHROPIC_CUSTOM_HEADERS === value).toBe(true);
+  expect(spec.privateEnvNames).toContain('ANTHROPIC_CUSTOM_HEADERS');
 });

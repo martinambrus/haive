@@ -43,7 +43,7 @@ const fact = { imageId: ID, php: 'absent' as const };
 const provider = {
   id: 'p',
   name: 'claude-code',
-  envVars: null,
+  envVars: null as Record<string, string> | null,
   cliArgs: null,
   authMode: 'subscription',
 };
@@ -51,6 +51,7 @@ const db = { query: { cliProviders: { findFirst: async () => provider } } } as u
 beforeEach(() => {
   h.specs.length = 0;
   provider.name = 'claude-code';
+  provider.envVars = null;
 });
 async function run(
   mode: 'native' | 'sequential',
@@ -106,5 +107,16 @@ it('marks every sequential rebuilt provider secret as private', async () => {
   for (const spec of h.specs) {
     expect(spec.env.FOO).toBe(value);
     expect(spec.privateEnvNames).toContain('FOO');
+  }
+});
+
+it('marks plain headers private for every sequential step and synthesis', async () => {
+  const value = randomBytes(12).toString('hex');
+  provider.envVars = { ANTHROPIC_CUSTOM_HEADERS: value };
+  await run('sequential', ['First', 'Second', 'Combine']);
+  expect(h.specs).toHaveLength(3);
+  for (const spec of h.specs) {
+    expect(spec.env.ANTHROPIC_CUSTOM_HEADERS === value).toBe(true);
+    expect(spec.privateEnvNames).toContain('ANTHROPIC_CUSTOM_HEADERS');
   }
 });

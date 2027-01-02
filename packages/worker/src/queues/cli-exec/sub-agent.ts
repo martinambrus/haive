@@ -1,3 +1,4 @@
+import { providerPrivateEnvNames } from '../../cli-adapters/private-env.js';
 import { withCodexSequence } from '../../sandbox/codex-credentials.js';
 import { prepareSandboxToolchainPrompts } from '../../sandbox/toolchain-prompt.js';
 import { eq } from 'drizzle-orm';
@@ -237,7 +238,7 @@ export async function executeSubAgentSequential(
             extraEnv: secrets,
             effortLevel: payload.effortLevel,
           });
-          spec.privateEnvNames = [...(spec.privateEnvNames ?? []), ...Object.keys(secrets)];
+          spec.privateEnvNames = providerPrivateEnvNames(spec.env, secrets, spec.privateEnvNames);
           if (prepared.stamp) spec.sandboxToolchain = prepared.stamp;
           return spec;
         },

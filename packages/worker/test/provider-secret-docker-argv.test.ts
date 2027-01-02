@@ -107,3 +107,23 @@ it.each(['HTTPS_PROXY', 'GODEBUG', 'SSL_CERT_FILE', 'SSL_CERT_DIR'])(
     expect(runCall()).toBeUndefined();
   },
 );
+
+it('keeps plain ANTHROPIC_CUSTOM_HEADERS private on a run', async () => {
+  const value = hex();
+  await executeCliSpec(
+    {
+      command: 'claude',
+      args: ['-p'],
+      env: { ANTHROPIC_CUSTOM_HEADERS: value },
+      outputFormat: 'text',
+    } as unknown as CliCommandSpec,
+    defaultDeps,
+    5_000,
+    {},
+  );
+  const call = runCall()!;
+  expect(call.args).toContain('ANTHROPIC_CUSTOM_HEADERS');
+  expect(call.args[call.args.indexOf('ANTHROPIC_CUSTOM_HEADERS') - 1]).toBe('-e');
+  expect(call.args.join('\0').includes(value)).toBe(false);
+  expect(call.env.ANTHROPIC_CUSTOM_HEADERS === value).toBe(true);
+});

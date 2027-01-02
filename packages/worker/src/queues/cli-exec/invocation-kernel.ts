@@ -1,3 +1,4 @@
+import { providerPrivateEnvNames } from '../../cli-adapters/private-env.js';
 import { CODEX_MCP_PRELUDE_FAILED } from '../../sandbox/codex-mcp.js';
 import { superviseInvocation } from './invocation-evidence.js';
 import { logger } from '@haive/shared/logger';
@@ -134,7 +135,7 @@ async function executeKernelBody(
     ...spec,
     args: mcpExtraArgs.length > 0 ? [...spec.args, ...mcpExtraArgs] : spec.args,
     env: { ...spec.env, ...secrets },
-    privateEnvNames: [...(spec.privateEnvNames ?? []), ...Object.keys(secrets)],
+    privateEnvNames: providerPrivateEnvNames(spec.env, secrets, spec.privateEnvNames),
   };
   aliasSecretTokens(mergedSpec.env, secrets, spec.secretTokenAlias);
   // Global opt-in: when prompt-caching-1h is ON, ask the claude binary to use the

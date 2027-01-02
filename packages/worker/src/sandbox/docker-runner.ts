@@ -1,3 +1,5 @@
+import { buildDockerEnv } from './docker-env.js';
+export { DockerPrivateEnvRefusedError, resolvePrivateEnvNames } from './docker-env.js';
 import { toolFailureDetails } from '../tool-output-error.js';
 import { OWNED_KILL_GRACE_MS, runOwnedContainer } from './owned-container.js';
 import type { ExecutionControl, OwnedCleanupEvidence } from '../cli-executor/execution-control.js';
@@ -6,14 +8,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { mkdirSync, createWriteStream, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import {
-  CONTAINER_FAMILY,
-  containerName,
-  installLabel,
-  logger,
-  SECRET_LIKE_ENV_NAME,
-  isDockerClientEnvName,
-} from '@haive/shared';
+import { CONTAINER_FAMILY, containerName, installLabel, logger } from '@haive/shared';
 
 export interface DockerBuildOpts {
   contextDir: string;
@@ -113,30 +108,6 @@ export function buildMountArgs(mounts: readonly DockerVolumeMount[]): string[] {
     }
   }
   return args;
-}
-
-export class DockerPrivateEnvRefusedError extends Error {
-  readonly code = 'DOCKER_PRIVATE_ENV_REFUSED';
-  constructor(readonly names: readonly string[]) {
-    super(
-      `Refused to start a container: ${names.join(', ')} would be passed privately but the docker client reads that name itself; remove it from the CLI provider's secrets or environment variables`,
-    );
-    this.name = 'DockerPrivateEnvRefusedError';
-  }
-}
-
-/** The names whose values travel in the docker client's environment rather than its argv: every
- *  secret-like name, so a provider key cannot be leaked by a caller that forgot to mark it, plus
- *  the caller's own list. Refuses, before any spawn, a name the docker client reads itself. */
-export function resolvePrivateEnvNames(
-  env: Record<string, string> | undefined,
-  explicit: readonly string[] | undefined,
-): Set<string> {
-  const names = new Set(explicit ?? []);
-  for (const key of Object.keys(env ?? {})) if (SECRET_LIKE_ENV_NAME.test(key)) names.add(key);
-  const refused = [...names].filter(isDockerClientEnvName);
-  if (refused.length > 0) throw new DockerPrivateEnvRefusedError(refused);
-  return names;
 }
 
 export interface DockerRunOpts extends ExecutionControl {
@@ -664,16 +635,12 @@ export const defaultDockerRunner: DockerRunner = {
     if (opts.entrypoint !== undefined) {
       flagArgs.push('--entrypoint', opts.entrypoint ?? '');
     }
-    const privateNames = resolvePrivateEnvNames(opts.env, opts.privateEnvNames);
-    const privateEnv: Record<string, string> = Object.create(null);
-    if (opts.env) {
-      for (const [key, value] of Object.entries(opts.env)) {
-        if (privateNames.has(key)) {
-          flagArgs.push('-e', key);
-          privateEnv[key] = value;
-        } else flagArgs.push('-e', `${key}=${value}`);
-      }
-    }
+    const {
+      args: envArgs,
+      privateEnv,
+      privateNames,
+    } = buildDockerEnv(opts.env, opts.privateEnvNames);
+    flagArgs.push(...envArgs);
     if (opts.mounts) flagArgs.push(...buildMountArgs(opts.mounts));
 
     // Per-container resource caps (machine-aware governor). --memory-swap == --memory
