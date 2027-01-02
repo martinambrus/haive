@@ -341,6 +341,9 @@ function selectTesterReport(raw: unknown) {
   // damage. A loose repair here could turn a partial verdict into a pass.
   try {
     const prefix = JSON.parse(report.slice(0, boundary.index) + '}');
+    // Schema defaults cannot prove the tester reached both checks before the trace.
+    if (!Object.hasOwn(prefix, 'failures') || !Object.hasOwn(prefix, 'visual_verdict'))
+      return selected;
     const parsed = testerOutputSchema.safeParse(prefix);
     if (parsed.success) return { candidate: parsed.data, cut: false };
   } catch {

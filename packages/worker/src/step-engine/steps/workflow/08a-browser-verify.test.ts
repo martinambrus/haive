@@ -744,7 +744,7 @@ describe('08a app-health probe after a tester pass', () => {
 
   it.each(damagedTraces)('keeps the same pass when the trace is %s', async (_, tail) => {
     m.ensureAppServing.mockResolvedValue({ mode: 'none', url: null });
-    const prefix = '{"passed":true,"notes":"saved"';
+    const prefix = '{"passed":true,"failures":[],"visual_verdict":"STYLED","notes":"saved"';
     const complete = await pass(prefix + '}');
     expect(complete).toMatchObject({
       passed: true,
@@ -754,6 +754,27 @@ describe('08a app-health probe after a tester pass', () => {
     const damaged = 'Report:\n```json\n' + prefix + tail;
     expect(await pass(damaged)).toEqual(complete);
     expect(parseBrowserTestOutput(damaged)).toEqual(parseBrowserTestOutput(prefix + '}'));
+  });
+
+  it('leaves a pass cut inside an early trace unverified', async () => {
+    const raw = '{"passed":true,"trace":[';
+    expect(parseBrowserTestOutput(raw)).toBeNull();
+    expect(await pass(raw)).toMatchObject({ passed: false, verificationIncomplete: true });
+  });
+
+  it('never promotes a pass by losing UNSTYLED after a damaged trace', async () => {
+    const raw =
+      '{"passed":true,"failures":[],"trace":[{"result":"ok":::}],"visual_verdict":"UNSTYLED"}';
+    m.ensureAppServing.mockResolvedValue({ mode: 'none', url: null });
+    expect((await pass(raw)).passed).toBe(false);
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
+  });
+
+  it('keeps the parse failure when a damaged trace precedes the failure list', async () => {
+    const raw = '{"passed":false,"visual_verdict":"SKIPPED","trace":[{"result":"ok":::}],"fail';
+    expect((await pass(raw)).failures).toContainEqual({
+      description: expect.stringContaining('could not be parsed'),
+    });
   });
 
   it('does not promote a draft or an incomplete verdict before a trace', () => {
@@ -1700,14 +1721,15 @@ describe('08a automatic repair for a measured environment failure', () => {
       });
 
       m.runReplay.mockClear();
-      const complete = await apply(detected, start + ']}');
+      const prefix = start + '],"visual_verdict":"SKIPPED"';
+      const complete = await apply(detected, prefix + '}');
       expect(m.runReplay).toHaveBeenCalledTimes(reason === 'base_reproduced' ? 1 : 0);
       expect(complete.environmentFailure?.reason).toBe(reason);
       expect(await local(complete)).toBe(false);
       expect(repair(complete)).toBeNull();
       for (const [kind, tail] of damagedTraces) {
         m.runReplay.mockClear();
-        const damaged = await apply(detected, start + ']' + tail);
+        const damaged = await apply(detected, prefix + tail);
         expect(damaged, kind).toEqual(complete);
         expect(m.runReplay).toHaveBeenCalledTimes(reason === 'base_reproduced' ? 1 : 0);
       }
