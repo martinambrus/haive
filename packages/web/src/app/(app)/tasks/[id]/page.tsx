@@ -913,6 +913,13 @@ export default function TaskDetailPage() {
     setActionBlockerId(null);
     setActionErrorMessage(message);
   }
+  // A step action refused by an open ordering pass also names the blocking task in the banner.
+  function showOrderingBlocker(err: unknown) {
+    const blocker = orderingConflictTaskId(err);
+    if (!blocker) return;
+    setActionErrorMessage((err as Error).message);
+    setActionBlockerId(blocker);
+  }
   const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null);
   const [stepActionBusy, setStepActionBusy] = useState<string | null>(null);
   const [stepActionError, setStepActionError] = useState<{
@@ -1682,6 +1689,7 @@ export default function TaskDetailPage() {
         stepId: step.stepId,
         message: (err as Error).message ?? `${action} failed`,
       });
+      showOrderingBlocker(err);
     } finally {
       setStepActionBusy(null);
     }
@@ -1726,6 +1734,7 @@ export default function TaskDetailPage() {
         stepId: step.stepId,
         message: (err as Error).message ?? 'retry failed',
       });
+      showOrderingBlocker(err);
     } finally {
       setStepActionBusy(null);
     }
