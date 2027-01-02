@@ -132,7 +132,7 @@ Verification fence: one short pass, at most three supported cases per candidate,
 
 ### T1070 · Remaining command-line environment values in runner and adapter calls
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T22:54Z (in review: PR #2015, items 1 and 3 (custom headers), rebased onto main after #1995 merged, one Codex fix round and two Sonnet reviews done; items 2, 3 (proxy URL), 4, 5 and 6 stay open) · kind: fix · found: T1064 build and review 2027-01-01 (TASKS_01), read only
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T22:54Z (in review: PR #2015, items 1 and 3 (custom headers), rebased onto main after #1995 merged, one Codex fix round and two Sonnet reviews done; part B building 2027-01-02 on branch fix/t1070-b-cli-env-values, stacked on #2015: items 2, 3 (proxy URL) and 5; items 4 and 6 stay open, 6 has no production caller) · kind: fix · found: T1064 build and review 2027-01-01 (TASKS_01), read only
 
 T1064 moves every stored provider secret to a private environment entry on CLI runs. Other calls still pass values as `-e NAME=value`:
 
