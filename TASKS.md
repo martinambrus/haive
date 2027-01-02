@@ -174,6 +174,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1097 · Cross-task claims slice 4: system facts and `announce`
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:40Z · kind: feature · found: unfinished plan review 2027-01-02 (`docs/plans/cross-task-claims.md` slice 4; design decided with the owner 2026-12-07)
+
+Scope, from the plan: system-published facts as rows on both task pages (a claim made or grown, a new overlap, a holder landed or ended without landing, a waiter proceeded anyway), and the structured `announce` tool on the per-task tool surface (paths and component ids, a kind of `contract_change`, `rename`, `removal` or `new_api`, a bounded summary shown only to same-user tasks), delivered by steer when it hits the receiver's claim and the receiver has a steerable live invocation, otherwise in the receiver's next prompt, fenced as untrusted either way, with a per-task cap and no replies. First step: a read-only design map and build order, as slice 2 had; open owner decisions go to the morning questions, not guesses.
+
 ### T1096 · Parked audit bundle: installed upgrade configuration
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:01Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
