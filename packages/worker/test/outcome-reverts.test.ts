@@ -378,6 +378,30 @@ it.each([
   },
 );
 
+it.each([
+  [0, false],
+  [199, true],
+  [200, false],
+] as const)('checks the gate 3 path guard with %i recorded paths', async (count, covered) => {
+  const { events, pushes, run, writes } = fixture();
+  events.length = 1;
+  pushes.length = 1;
+  const paths = Array.from({ length: count }, (_, i) => `file-${i}.ts`);
+  events[0]!.changedPaths = paths;
+  pushes[0]!.changedPaths = paths;
+  // Every recorded name must match so the coverage test alone cannot reject the landing.
+  const original = gitExec.gitRun;
+  vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    if (args[1].includes('--name-only'))
+      return { code: 0, stdout: paths.join('\0') + '\0', stderr: '' };
+    return original(...args);
+  });
+  await run();
+  expect([...writes.values()].map((row) => row.taskId).sort()).toEqual(
+    covered ? ['pr', 'push'] : [],
+  );
+});
+
 it('checks recorded paths before attributing a fast-forwarded base sync to the task', async () => {
   const local = await checkoutAt('fast-forward');
   try {
