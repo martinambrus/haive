@@ -172,6 +172,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1093 · FNF[stats-lazy-tabs] · Statistics lazy tabs hide request failures behind Loading
+
+status: open · found: 2027-01-02T01:35Z by TASKS_01 (Parsimony P1 U3 build, read only) · kind: fix · priority: P3
+
+The statistics page's shared tab effect (`modules/statistics/src/web/stats-page.tsx` ~:502-530) fetches Reliability, Quality, Estimates, Plan, Time and Steps with `.catch(() => undefined)`, so a failed request leaves its tab on Loading with no message and no Retry until the filters change. PRE-EXISTING, minor. Fix direction: the files-read section's pattern (its own `failed` flag, Retry clearing it, reset on filter change; `stats-page.tsx` ~:376-377, ~:547-571, `components/files-read-section.tsx` ~:152-180), one commit per tab or one shared helper.
+
 ### T1092 · Parked audit bundle: upgrade failure reporting
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:25Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
