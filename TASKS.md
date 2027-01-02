@@ -284,9 +284,11 @@ Leftovers (parked audit): the task page still offers Restore and Keep the live d
 
 ### T1086 · Parked audit bundle: undo checkout ownership
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:50Z · in review #2021 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2021 acddb3d70 04:21:30Z (install: worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T637 item 1 (a settled Undo retry finds the checkout to hand back only from the report's directory, so a repository root moved by the first run keeps root-owned files).
+
+Leftovers (parked audit): a settled retry that throws stores no reason (`undo-left-merge.ts` ~:376, ~:562-583); some settled-report refusals can never clear and say "cannot settle an already settled report" (the containment check ~:535 and the unreadable-directory check ~:599 call `settle()`; a bad `m.dir` still blocks a healthy root's hand-back); Undo does not count a detached rebase or bisect of the base branch as a holder (~:629, ~:832). All PRE-EXISTING, minor.
 
 ### T1085 · feature · Parsimony P1: delivered change size per CLI and served model in statistics
 
