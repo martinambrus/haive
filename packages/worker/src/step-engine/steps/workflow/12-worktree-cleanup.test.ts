@@ -40,6 +40,7 @@ import {
   type ProjectRender,
 } from '@haive/shared/project-state';
 import { branchOutcomeParts, worktreeCleanupStep } from './12-worktree-cleanup.js';
+import * as registration from './_gitlink-registration.js';
 import * as projectStatePush from '../../../project-state/push.js';
 import * as gitPush from '../../../repo/git-push.js';
 import { readGitBinding } from '../../../repo/git-binding.js';
@@ -3798,6 +3799,46 @@ describe('12 merge fix-agent dispatch', () => {
     );
     return { h, second };
   }
+
+  it.each(['flattened', 'unregistered'])(
+    'halts on a nested repository refusal (%s) with the path and no second fixer',
+    async (kind) => {
+      const { parent, wt } = await setupWorktree();
+      const check = vi.spyOn(registration, 'unregisteredGitlinks');
+      try {
+        await divergeBase(parent, wt);
+        const before = await revOf(parent);
+        const paths = ['docs/nested'];
+        const flattened = new registration.FlattenedRepositoryError(paths);
+        if (kind === 'flattened') check.mockRejectedValueOnce(flattened);
+        else check.mockResolvedValueOnce(paths);
+        const { h, second } = await fixerRound(
+          parent,
+          det(wt),
+          async (dir) => writeFile(path.join(dir, 'base.txt'), 'resolved\n'),
+          { endedAt: new Date(), exitCode: 0 },
+        );
+        expect(second).toMatchObject({
+          resolved: false,
+          result: {
+            status: 'failed',
+            error: expect.stringContaining(
+              kind === 'flattened'
+                ? flattened.message
+                : registration.unregisteredGitlinksMessage(paths),
+            ),
+          },
+        });
+        expect(h.invocationInserts).toHaveLength(1);
+        expect(h.getState()?.fixInvocationId).toBeNull();
+        expect(await revOf(parent)).toBe(before);
+        expect(await gitCode(parent, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).toBe(1);
+      } finally {
+        check.mockRestore();
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('runner admission failure stops the merge fixer without another dispatch', async () => {
     const { parent, wt } = await setupWorktree();

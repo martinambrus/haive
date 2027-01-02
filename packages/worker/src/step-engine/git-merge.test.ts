@@ -2582,15 +2582,11 @@ describe('nested repository merge controls', () => {
       await git(path.join(dir, 'foo'), ['commit', '-m', 'nested']);
       const head = await git(dir, ['rev-parse', 'HEAD']);
       const before = await git(dir, ['ls-files', '-s']);
-      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-      const outcome = await completeMergeHostSide(dir, COMMIT_ENV, 'feature/x');
-      expect({
-        outcome,
-        tree: await git(dir, ['ls-tree', 'HEAD', 'foo']),
-        headMoved: (await git(dir, ['rev-parse', 'HEAD'])) !== head,
-      }).toMatchObject({ outcome: false, headMoved: false });
-      expect(warn).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('"foo"'));
-      warn.mockRestore();
+      await expect(completeMergeHostSide(dir, COMMIT_ENV, 'feature/x')).rejects.toMatchObject({
+        name: 'NestedRepositoryRefusal',
+        paths: ['foo'],
+        message: expect.stringContaining('"foo"'),
+      });
       expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
       expect(await git(dir, ['ls-files', '-s'])).toBe(before);
       expect(await mergeHead(dir)).toBe(0);

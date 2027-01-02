@@ -1502,12 +1502,24 @@ export function buildMergeFixPrompt(
   ].join('\n');
 }
 
+export class NestedRepositoryRefusal extends Error {
+  constructor(
+    readonly paths: string[],
+    message: string,
+  ) {
+    super(message);
+    this.name = 'NestedRepositoryRefusal';
+    withToolOutput(this);
+  }
+}
+
 /** Complete a mid-merge in `worktreePath` after a fix agent edited the conflicted
  *  files. The agent cannot run git (the worktree's absolute gitdir path does not
  *  exist inside the sandbox), so the host verifies no conflict markers remain in
  *  the previously-unmerged paths, stages, and commits. Returns true when the merge
- *  commit landed. Returns false for an incomplete or containment-refused resolution, a nested
- *  repository in a resolved path, or a merge no longer open. Failed git reads, writes and genuine IO errors throw. */
+ *  commit landed. Returns false for an incomplete or containment-refused resolution or a merge
+ *  no longer open. A nested repository in a resolved path throws NestedRepositoryRefusal so the
+ *  resolver can halt with the paths. Failed git reads, writes and genuine IO errors throw. */
 export async function completeMergeHostSide(
   worktreePath: string,
   gitEnv: Record<string, string>,
@@ -1588,12 +1600,10 @@ export async function completeMergeHostSide(
       orphans = await unregisteredGitlinks(worktreePath, status.stdout, [], resolving);
     } catch (err) {
       if (!(err instanceof FlattenedRepositoryError)) throw err;
-      logger.warn({ worktreePath }, err.message);
-      return false;
+      throw new NestedRepositoryRefusal(err.paths, err.message);
     }
     if (orphans.length) {
-      logger.warn({ worktreePath }, unregisteredGitlinksMessage(orphans));
-      return false;
+      throw new NestedRepositoryRefusal(orphans, unregisteredGitlinksMessage(orphans));
     }
   }
   // Only the paths the fixer was sent to resolve: the merge staged everything else itself, and what

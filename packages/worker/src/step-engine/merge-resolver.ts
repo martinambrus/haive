@@ -70,6 +70,7 @@ import {
   landedFeatureMerge,
   mergeCommitted,
   mergeOpenFor,
+  NestedRepositoryRefusal,
   openClaimSync,
   recordFixerLeftovers,
   relocateFixerChanges,
@@ -2556,6 +2557,7 @@ async function resolveMergePhaseInMove(
           return parkForGuidance(db, current, spec, state);
         }
         const completing = state;
+        let refusal: string | undefined;
         const committed =
           usable &&
           (await section(completing.mergeDir, async (tx) => {
@@ -2563,7 +2565,11 @@ async function resolveMergePhaseInMove(
               completing.mergeDir,
               commitEnv,
               resolverMergeRef(completing, stepDef.metadata.id),
-            );
+            ).catch((err: unknown) => {
+              if (!(err instanceof NestedRepositoryRefusal)) throw err;
+              refusal = err.message;
+              return false;
+            });
             if (committed) await saveLandedState(tx, current, ctx, params, completing);
             return committed;
           }));
@@ -2572,14 +2578,18 @@ async function resolveMergePhaseInMove(
         if (committed) {
           return finishMerge(db, stepDef, current, ctx, params, state);
         }
-        // Unusable, or markers remain → abort this attempt; the dispatch decision below retries or
-        // halts, and the attempt stays spent.
+        // The attempt stays spent. A nested repository needs a person's decision, while a
+        // partial fix or leftover markers can go through the dispatch decision below.
         const aborted = await section(idle.mergeDir, async (tx) => {
           const result = await abortMerge(idle.mergeDir);
           await saveMergeState(tx, current.id, idle);
           return result;
         });
-        if (!aborted.ok) return haltUnaborted(db, current, params, state, aborted);
+        if (!aborted.ok) return haltUnaborted(db, current, params, state, aborted, refusal);
+        if (refusal) {
+          await settleGivenUp(db, current, params, state);
+          return haltFailed(db, current, params, state, refusal, 'nested repository');
+        }
       }
     }
 
