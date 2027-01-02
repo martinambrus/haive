@@ -854,6 +854,43 @@ describe('the usage ticks when the config store is unavailable', () => {
 
 describe('T594 M1: a recovered allowance survives revival refusals', () => {
   afterEach(() => vi.restoreAllMocks());
+  it.each(['plan_sequence', 'plan_build'])(
+    'keeps the watch armed through an open %s and resumes on the next pass after it ends',
+    async (type) => {
+      config('auto', 'normal');
+      const t = setup();
+      t.fake.patch(schema.tasks, TASK, { type: 'plan_sequence' });
+      t.fake.insert(schema.tasks, {
+        id: NEXT_TASK,
+        userId: USER,
+        repositoryId: REPO,
+        type,
+        status: 'running',
+      });
+      await checkProviderRecovery(t.db);
+      await checkProviderRecovery(t.db);
+      expect(t.task()).toMatchObject({
+        status: 'failed',
+        awaitingAllowanceProviderId: PROVIDER,
+        awaitingProviderSince: t.armed.since,
+        allowanceReplenishedAt: null,
+        allowanceAutoResumeCount: 0,
+      });
+      expect(t.fake.rows(schema.taskSteps)[0]?.status).toBe('failed');
+      expect(h.queued).toEqual([]);
+      expect(t.fake.rows(schema.taskEvents)).toEqual([]);
+      t.fake.patch(schema.tasks, NEXT_TASK, { status: 'completed' });
+      await checkProviderRecovery(t.db);
+      expect(t.task()).toMatchObject({
+        status: 'running',
+        allowanceAutoResumeCount: 1,
+        awaitingAllowanceProviderId: null,
+      });
+      expect(h.queued).toMatchObject([
+        { name: TASK_JOB_NAMES.ADVANCE_STEP, data: { taskId: TASK } },
+      ]);
+    },
+  );
   it('keeps the watch armed through a root claim and resumes when it clears', async () => {
     config('auto', 'normal');
     const t = setup();

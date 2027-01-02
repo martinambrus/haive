@@ -1,7 +1,10 @@
+import { PlanOrderingConflictError } from './plan-ordering-conflict.js';
 import { taskBudgetSnapshot } from './task-budget.js';
 import {
   TASK_START_LOCK_TIMEOUT_MS,
   lockRepositoryTasksKey,
+  findOpenPlanSequence,
+  isPlanOrderingTask,
   schema,
   type DbTx,
 } from '@haive/database';
@@ -53,6 +56,12 @@ export async function spawnPlanTask(args: {
       () => lockRepositoryTasksKey(tx, args.repositoryId),
       TASK_START_LOCK_TIMEOUT_MS,
     );
+    if (isPlanOrderingTask(args.type)) {
+      const existing = await findOpenPlanSequence(tx, args.repositoryId);
+      if (existing) {
+        throw new PlanOrderingConflictError(existing.id, existing.type);
+      }
+    }
     const { runListSnapshot, customSteps, dataEdgePlan, executionContract } =
       await definitionForCreate(tx, args.type, {
         generic: false,

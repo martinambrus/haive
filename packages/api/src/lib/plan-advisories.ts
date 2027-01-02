@@ -18,6 +18,8 @@ export async function loadOpenPlanAdvisories(db: Pick<Database, 'select'>, repos
       title: schema.tasks.title,
       status: schema.tasks.status,
       pausedAt: schema.tasks.pausedAt,
+      budgetParkedAt: schema.tasks.budgetParkedAt,
+      deadAt: schema.tasks.deadAt,
       type: schema.tasks.type,
       createdAt: schema.tasks.createdAt,
       metadata: schema.tasks.metadata,

@@ -1,3 +1,4 @@
+import { PlanOrderingConflictError } from '../lib/plan-ordering-conflict.js';
 import { taskBudgetSnapshot } from '../lib/task-budget.js';
 import { assertTaskRootMergeIdle } from '../lib/root-merge-busy.js';
 import { Hono } from 'hono';
@@ -1089,6 +1090,8 @@ export async function refuseReviveBesideLive(tx: DbTx, taskId: string): Promise<
         );
       case 'root-claim':
         throw new HttpError(409, rootClaimRefusal(refusal.claimKind));
+      case 'live-plan-sequence':
+        throw new PlanOrderingConflictError(refusal.taskId, refusal.taskType);
       case 'live-upgrade':
         throw new HttpError(409, liveUpgradeMessage(refusal.taskId));
       case 'live-onboarding':

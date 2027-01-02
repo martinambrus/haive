@@ -115,6 +115,64 @@ describe.skipIf(!url)('deferred attachments through real Postgres routes', () =>
     return attachment!.id;
   };
 
+  it('an abandoned draft does not block Build or its deferred Start', async () => {
+    const abandoned = await create(true, undefined);
+    const next = await create(true, undefined);
+    expect((await post(`/tasks/${next}/action`, { action: 'start' })).status).toBe(200);
+    expect(await row(abandoned)).toMatchObject({ status: 'created' });
+    const refused = await post(`/tasks/${abandoned}/action`, { action: 'start' });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: 'plan_ordering_open', taskId: next });
+    expect(await row(abandoned)).toMatchObject({ status: 'created' });
+    expect(h.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('a draft does not block immediate Build or Retry of a failed ordering pass', async () => {
+    await create(true, undefined);
+    const id = await create(true, undefined, false);
+    await db.update(schema.tasks).set({ status: 'failed' }).where(eq(schema.tasks.id, id));
+    expect((await post(`/tasks/${id}/action`, { action: 'retry' })).status).toBe(200);
+  });
+
+  it('deferred Start waits for a competing reservation to commit', async () => {
+    const draft = await create(true, undefined);
+    let starting!: Promise<Response>;
+    let blockerId!: string;
+    await db.transaction(async (holder) => {
+      await lockRepositoryTasksKey(holder, REPO);
+      const [pid] = await holder.execute(sql`select pg_backend_pid() as pid`);
+      const [blocker] = await holder
+        .insert(schema.tasks)
+        .values({
+          userId: USER,
+          repositoryId: REPO,
+          type: 'plan_sequence',
+          title: 'concurrent ordering',
+          status: 'queued',
+        })
+        .returning();
+      blockerId = blocker!.id;
+      starting = Promise.resolve(post(`/tasks/${draft}/action`, { action: 'start' }));
+      let waiting = false;
+      for (let i = 0; i < 200; i++) {
+        const rows = await db.execute(
+          sql`select 1 from pg_stat_activity where datname = current_database() and wait_event = 'advisory' and ${Number(pid!.pid)} = any(pg_blocking_pids(pid))`,
+        );
+        if (rows.length) {
+          waiting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(waiting).toBe(true);
+    });
+    const response = await starting;
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'plan_ordering_open', taskId: blockerId });
+    expect(await row(draft)).toMatchObject({ status: 'created' });
+    expect(h.add).not.toHaveBeenCalled();
+  });
+
   it.each(['retry', 'resume'] as const)(
     'refuses root task %s beside a live merge without writes or enqueue',
     async (action) => {
@@ -327,6 +385,8 @@ describe.skipIf(!url)('deferred attachments through real Postgres routes', () =>
       const legacy = await create(plan, undefined);
       expect(await row(legacy)).toMatchObject({ expectedAttachmentCount: null, status: 'created' });
       expect((await post(`/tasks/${legacy}/action`, { action: 'start' })).status).toBe(200);
+      // A plan build reserves ordering until it ends; the second create tests upload defaults.
+      await db.update(schema.tasks).set({ status: 'completed' }).where(eq(schema.tasks.id, legacy));
       const immediate = await create(plan, 5, false);
       expect(await row(immediate)).toMatchObject({
         expectedAttachmentCount: null,

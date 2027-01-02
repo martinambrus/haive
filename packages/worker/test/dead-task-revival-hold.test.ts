@@ -596,6 +596,7 @@ describe('dead-task revival admission refusals', () => {
           { reason: 'root-claim', claimKind: 'refresh' },
           { reason: 'live-upgrade', claimKind: null },
           { reason: 'live-onboarding', claimKind: null },
+          { reason: 'live-plan-sequence', claimKind: null },
         ] as const
       ).map(({ reason, claimKind }) => ({ status, reason, claimKind })),
     ),
@@ -604,6 +605,7 @@ describe('dead-task revival admission refusals', () => {
     async ({ status, reason, claimKind }) => {
       const t = setup();
       const repoId = uuid(8);
+      const type = reason === 'live-plan-sequence' ? 'plan_sequence' : 'onboarding';
       t.fake.insert(schema.repositories, {
         id: repoId,
         userId: USER,
@@ -612,15 +614,15 @@ describe('dead-task revival admission refusals', () => {
         ...(reason === 'root-claim' ? { rootClaimedAt: new Date(), rootClaimKind: claimKind } : {}),
       });
       t.fake.insert(schema.taskTypeDefinitions, {
-        slug: 'onboarding',
+        slug: type,
         displayName: 'Onboarding',
         runListStrategy: 'static',
         source: 'test',
       });
-      t.dead(1, { type: 'onboarding', status, repositoryId: repoId });
+      t.dead(1, { type, status, repositoryId: repoId });
       if (reason !== 'root-claim')
         t.dead(2, {
-          type: reason === 'live-upgrade' ? 'onboarding_upgrade' : 'onboarding',
+          type: reason === 'live-upgrade' ? 'onboarding_upgrade' : type,
           status: 'running',
           repositoryId: repoId,
           deadAt: null,

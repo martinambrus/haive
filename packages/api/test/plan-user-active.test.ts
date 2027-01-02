@@ -60,7 +60,7 @@ it('accepts zero without creating a row', async () => {
   expect(insert).not.toHaveBeenCalled();
 });
 
-it('includes the pause time of linked and advisory tasks in node detail', async () => {
+it('includes structural holds of linked and advisory tasks in node detail', async () => {
   const fake = createFakeDb({
     repositories: schema.repositories,
     planNodes: schema.planNodes,
@@ -88,6 +88,8 @@ it('includes the pause time of linked and advisory tasks in node detail', async 
     status: 'running',
     metadata: { planNodeId: nodeId },
     pausedAt,
+    budgetParkedAt: pausedAt,
+    deadAt: pausedAt,
     createdAt: pausedAt,
   });
   // The fake has no joins. Supply one linked task through the route's projection and no drift rows.
@@ -105,6 +107,9 @@ it('includes the pause time of linked and advisory tasks in node detail', async 
             status: 'queued',
             createdAt: pausedAt,
             pausedAt: fields.pausedAt === schema.tasks.pausedAt ? pausedAt : undefined,
+            budgetParkedAt:
+              fields.budgetParkedAt === schema.tasks.budgetParkedAt ? pausedAt : undefined,
+            deadAt: fields.deadAt === schema.tasks.deadAt ? pausedAt : undefined,
           },
         ],
       };
@@ -114,8 +119,20 @@ it('includes the pause time of linked and advisory tasks in node detail', async 
   const response = await app.request(`/repositories/${REPO}/plan/nodes/${nodeId}`);
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
-    tasks: [{ status: 'queued', pausedAt: pausedAt.toISOString() }],
-    advisoryTask: { status: 'running', pausedAt: pausedAt.toISOString() },
+    tasks: [
+      {
+        status: 'queued',
+        pausedAt: pausedAt.toISOString(),
+        budgetParkedAt: pausedAt.toISOString(),
+        deadAt: pausedAt.toISOString(),
+      },
+    ],
+    advisoryTask: {
+      status: 'running',
+      pausedAt: pausedAt.toISOString(),
+      budgetParkedAt: pausedAt.toISOString(),
+      deadAt: pausedAt.toISOString(),
+    },
   });
 });
 

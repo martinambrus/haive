@@ -150,53 +150,61 @@ describe.each(['node', 'advisory'] as const)('%s work', (source) => {
     ['running', false, '2026-11-14T13:00:00Z'],
     ['queued', true],
     ['running', true],
+    ['running', false, undefined, '2026-11-14T13:00:00Z'],
+    ['queued', false, undefined, '2026-11-14T13:00:00Z'],
+    ['running', false, undefined, undefined, '2026-11-14T13:00:00Z'],
     ['completed', false],
     ['failed', false],
     ['cancelled', false],
-  ] as const)('reports pending %s work as %s', async (status, pending, pausedAt?: string) => {
-    net.tasks = [
-      {
-        taskId: 'task-1',
-        title: 'Work',
-        status,
-        pausedAt: pausedAt ?? null,
-        type: source === 'advisory' ? 'advisory' : 'workflow',
-        createdAt: '',
-      },
-    ];
-    if (source === 'advisory') {
-      net.advisory = net.tasks[0]!;
-      net.tasks = [];
-    }
-    const reportActivity = vi.fn();
-    let visible = true;
-    const view = createRenderer(() =>
-      visible ? (
-        <PlanDetailPanel
-          repositoryId="repo-1"
-          nodeId="node-A"
-          tree={[]}
-          tab="details"
-          chatDrafts={new Map()}
-          unreadCount={0}
-          onRead={() => {}}
-          onTabChange={() => {}}
-          onChanged={() => {}}
-          onNavigate={() => {}}
-          onClose={() => {}}
-          reportActivity={reportActivity}
-        />
-      ) : null,
-    );
-    dispose = () => {
-      visible = false;
-      view.draw();
-      net.tasks = [];
-      net.advisory = null;
-    };
-    await view.flush();
-    expect(reportActivity.mock.lastCall?.[1]).toBe(pending);
-  });
+  ] as const)(
+    'reports pending %s work as %s',
+    async (status, pending, pausedAt?: string, budgetParkedAt?: string, deadAt?: string) => {
+      net.tasks = [
+        {
+          taskId: 'task-1',
+          title: 'Work',
+          status,
+          pausedAt: pausedAt ?? null,
+          budgetParkedAt: budgetParkedAt ?? null,
+          deadAt: deadAt ?? null,
+          type: source === 'advisory' ? 'advisory' : 'workflow',
+          createdAt: '',
+        },
+      ];
+      if (source === 'advisory') {
+        net.advisory = net.tasks[0]!;
+        net.tasks = [];
+      }
+      const reportActivity = vi.fn();
+      let visible = true;
+      const view = createRenderer(() =>
+        visible ? (
+          <PlanDetailPanel
+            repositoryId="repo-1"
+            nodeId="node-A"
+            tree={[]}
+            tab="details"
+            chatDrafts={new Map()}
+            unreadCount={0}
+            onRead={() => {}}
+            onTabChange={() => {}}
+            onChanged={() => {}}
+            onNavigate={() => {}}
+            onClose={() => {}}
+            reportActivity={reportActivity}
+          />
+        ) : null,
+      );
+      dispose = () => {
+        visible = false;
+        view.draw();
+        net.tasks = [];
+        net.advisory = null;
+      };
+      await view.flush();
+      expect(reportActivity.mock.lastCall?.[1]).toBe(pending);
+    },
+  );
 });
 
 it('refuses an oversized new message without sending or losing the draft', async () => {

@@ -325,9 +325,52 @@ describe('ordering a plan', () => {
       type: 'plan_sequence',
       status: 'running',
     });
-    fake.insert(schema.tasks, { repositoryId: REPO, type: 'plan_build', status: 'running' });
+    fake.insert(schema.tasks, { repositoryId: REPO, type: 'plan_chat', status: 'running' });
     expect(await (await send({})).json()).toEqual({ taskId: 'spawned' });
     expect(spawnPlanTask).toHaveBeenCalledOnce();
+  });
+
+  it.each(['queued', 'running', 'paused', 'waiting_user', 'waiting_pr'])(
+    'continues a %s plan build instead of starting another ordering pass',
+    async (status) => {
+      const fake = fixture();
+      const id = '00000000-0000-4000-8000-0000000000f2';
+      fake.insert(schema.tasks, {
+        id,
+        repositoryId: REPO,
+        type: 'plan_build',
+        status,
+        currentStepId: '03-plan-sequence',
+      });
+      const response = await send({});
+      expect(response.status).toBe(201);
+      expect(await response.json()).toEqual({ taskId: id });
+      expect(spawnPlanTask).not.toHaveBeenCalled();
+      expect(enqueueStart).not.toHaveBeenCalled();
+    },
+  );
+
+  it('starts ordering beside an abandoned created plan build', async () => {
+    const fake = fixture();
+    fake.insert(schema.tasks, { repositoryId: REPO, type: 'plan_build', status: 'created' });
+    const response = await send({});
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ taskId: 'spawned' });
+    expect(spawnPlanTask).toHaveBeenCalledOnce();
+  });
+
+  it('reserves the eventual sequence while a plan build is still expanding', async () => {
+    const fake = fixture();
+    const id = '00000000-0000-4000-8000-0000000000f2';
+    fake.insert(schema.tasks, {
+      id,
+      repositoryId: REPO,
+      type: 'plan_build',
+      status: 'running',
+      currentStepId: '01-plan-build',
+    });
+    expect(await (await send({})).json()).toEqual({ taskId: id });
+    expect(spawnPlanTask).not.toHaveBeenCalled();
   });
 
   it.each(['parity', 'role-sized'])(

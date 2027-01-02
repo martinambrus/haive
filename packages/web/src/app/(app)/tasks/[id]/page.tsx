@@ -200,6 +200,7 @@ import {
   scrollToNewestActiveTerminal,
 } from '@/lib/terminal-autoscroll';
 import { usePageTitle } from '@/lib/use-page-title';
+import { orderingConflictTaskId } from '@/lib/plan-ordering';
 import { taskOrigin, taskTitleOrigin, rememberTaskOrigin } from '@/lib/task-origin';
 import { taskUsesWorktree } from '@/lib/task-worktree';
 import { taskTypeLabel } from '@/lib/task-type-label';
@@ -906,7 +907,19 @@ export default function TaskDetailPage() {
   const [submitError, setSubmitError] = useState<{ stepRowId: string; message: string } | null>(
     null,
   );
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionErrorMessage] = useState<string | null>(null);
+  const [actionBlockerId, setActionBlockerId] = useState<string | null>(null);
+  function setActionError(message: string | null) {
+    setActionBlockerId(null);
+    setActionErrorMessage(message);
+  }
+  // A step action refused by an open ordering pass also names the blocking task in the banner.
+  function showOrderingBlocker(err: unknown) {
+    const blocker = orderingConflictTaskId(err);
+    if (!blocker) return;
+    setActionErrorMessage((err as Error).message);
+    setActionBlockerId(blocker);
+  }
   const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null);
   const [stepActionBusy, setStepActionBusy] = useState<string | null>(null);
   const [stepActionError, setStepActionError] = useState<{
@@ -1586,6 +1599,7 @@ export default function TaskDetailPage() {
       setActionError(
         budgetResumeNotice(err as ApiError) ?? (err as Error).message ?? 'Action failed',
       );
+      setActionBlockerId(orderingConflictTaskId(err));
     }
   }
 
@@ -1657,6 +1671,7 @@ export default function TaskDetailPage() {
     if (!confirm(label)) return;
     setStepActionBusy(step.stepId);
     setStepActionError(null);
+    setActionError(null);
     setActionNotice(null);
     try {
       const result = await api.post<StepActionResponse>(
@@ -1675,6 +1690,7 @@ export default function TaskDetailPage() {
         stepId: step.stepId,
         message: (err as Error).message ?? `${action} failed`,
       });
+      showOrderingBlocker(err);
     } finally {
       setStepActionBusy(null);
     }
@@ -1703,6 +1719,7 @@ export default function TaskDetailPage() {
     setPendingLoginRetry(null);
     setStepActionBusy(step.stepId);
     setStepActionError(null);
+    setActionError(null);
     setActionNotice(null);
     try {
       const result = await api.post<StepActionResponse>(
@@ -1719,6 +1736,7 @@ export default function TaskDetailPage() {
         stepId: step.stepId,
         message: (err as Error).message ?? 'retry failed',
       });
+      showOrderingBlocker(err);
     } finally {
       setStepActionBusy(null);
     }
@@ -2434,6 +2452,17 @@ export default function TaskDetailPage() {
       {actionError && (
         <div className="rounded-md border border-red-900 bg-red-950/40 px-3 py-2 text-sm text-red-300">
           {actionError}
+          {actionBlockerId && (
+            <Link
+              href={`/tasks/${actionBlockerId}`}
+              onClick={() =>
+                rememberTaskOrigin(`/tasks/${actionBlockerId}`, taskTitleOrigin(id, task.title))
+              }
+              className="ml-2 underline"
+            >
+              Open the blocking task
+            </Link>
+          )}
         </div>
       )}
 

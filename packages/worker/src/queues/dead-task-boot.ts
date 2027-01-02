@@ -254,6 +254,7 @@ export async function reviveDeadTask(
         heldReason = reason;
         refusedReason = reason;
         return reason === 'root-claim' ||
+          reason === 'live-plan-sequence' ||
           reason === 'live-upgrade' ||
           reason === 'live-onboarding' ||
           reason === 'contested'

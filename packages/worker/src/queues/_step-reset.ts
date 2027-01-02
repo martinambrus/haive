@@ -548,9 +548,10 @@ export async function autoResumeFailedStep(
           ? { reason: 'live-upgrade-index' }
           : null;
     if (!refusal) throw err;
-    // A repository root claim (refresh or rebuild) clears by itself: keep the watch armed and
+    // A repository root claim (refresh or rebuild) or ordering pass can clear: keep the watch armed and
     // let the usage poller's busy/backoff path retry. Every other refusal stays final, as before.
-    if (refusal.reason === 'root-claim') throw new RevivalBusy(refusal);
+    if (refusal.reason === 'root-claim' || refusal.reason === 'live-plan-sequence')
+      throw new RevivalBusy(refusal);
     await refuseAutoResume(db, taskId, stepId, refusal, watchSince);
   }
   return flipped;

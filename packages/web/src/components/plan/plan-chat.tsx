@@ -143,7 +143,7 @@ export function PlanChat({
   const [providerId, setProviderId] = useState('');
   const [liveStep, setLiveStep] = useState<TaskStep | null>(null);
   const [deadTaskId, setDeadTaskId] = useState<string | null>(null);
-  const [pausedTaskId, setPausedTaskId] = useState<string | null>(null);
+  const [heldTaskId, setHeldTaskId] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   // Whether history shows everything or just the most recent few.
   const [historyExpanded, setHistoryExpanded] = useState(false);
@@ -253,7 +253,7 @@ export function PlanChat({
   const parked = isAwaitingFormInput(liveStep);
   const dead = liveTaskId !== null && deadTaskId === liveTaskId;
   const working = liveTaskId !== null && !parked && !dead;
-  usePlanPending(reportActivity, sending || (working && pausedTaskId !== liveTaskId));
+  usePlanPending(reportActivity, sending || (working && heldTaskId !== liveTaskId));
   // A dead conversation takes no turn, parked or not: the api refuses it with 409 task_dead.
   const locked = working || dead;
 
@@ -276,7 +276,9 @@ export function PlanChat({
         const taskDead = isTaskDead(res.task);
         setLiveStep(step);
         setDeadTaskId(taskDead ? liveTaskId : null);
-        setPausedTaskId(res.task.pausedAt != null ? liveTaskId : null);
+        setHeldTaskId(
+          res.task.pausedAt != null || res.task.budgetParkedAt != null ? liveTaskId : null,
+        );
         // A conversation already running has a provider of its own; the picker must show THAT
         // rather than what a new conversation would start with — and it is the STEP's CLI, not the
         // task's. Changing the CLI mid-conversation records a step choice for this task and

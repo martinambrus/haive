@@ -108,9 +108,47 @@ export async function liveTaskIdOfType(
   return live?.id ?? null;
 }
 
+const PLAN_ORDERING_TASK_TYPES = ['plan_sequence', 'plan_build'] as const;
+
+export function isPlanOrderingTask(type: string): boolean {
+  return PLAN_ORDERING_TASK_TYPES.some((candidate) => candidate === type);
+}
+
+/** The ordering reservation shared by creation, overview and revival.
+ * Call under lockRepositoryTasksKey when the result admits a task, retaining the
+ * key until its open status commits. Holds still own their reservation. A plan
+ * build reserves its eventual sequencing step from Start through completion;
+ * unstarted drafts hold no reservation. */
+export function findOpenPlanSequence(
+  db: Pick<Database, 'query'>,
+  repositoryId: string,
+  excludeTaskId?: string,
+) {
+  return db.query.tasks.findFirst({
+    where: and(
+      eq(schema.tasks.repositoryId, repositoryId),
+      inArray(schema.tasks.type, [...PLAN_ORDERING_TASK_TYPES]),
+      inArray(
+        schema.tasks.status,
+        LIVE_TASK_STATUSES.filter((status) => status !== 'created'),
+      ),
+      ...(excludeTaskId ? [ne(schema.tasks.id, excludeTaskId)] : []),
+    ),
+    columns: {
+      id: true,
+      type: true,
+      status: true,
+      pausedAt: true,
+      budgetParkedAt: true,
+      deadAt: true,
+    },
+  });
+}
+
 export type ReviveRefusal =
   | { reason: 'no-repository' }
   | { reason: 'root-claim'; claimKind: RootClaimKind | null }
+  | { reason: 'live-plan-sequence'; taskId: string; taskType: string }
   | { reason: 'live-upgrade'; taskId: string }
   | { reason: 'live-onboarding'; taskId: string };
 
@@ -175,6 +213,14 @@ export async function checkRevive(
       .where(eq(schema.repositories.id, row.repositoryId));
     if (!repo) return { task: row, refusal: { reason: 'no-repository' } };
     if (await retainsLiveAdmission(tx, taskId)) return null;
+    if (isPlanOrderingTask(row.type)) {
+      const other = await findOpenPlanSequence(tx, row.repositoryId, taskId);
+      if (other)
+        return {
+          task: row,
+          refusal: { reason: 'live-plan-sequence', taskId: other.id, taskType: other.type },
+        };
+    }
     if (isRootClaimLive(repo.rootClaimedAt))
       return {
         task: row,

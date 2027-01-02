@@ -221,22 +221,30 @@ function setup(
 }
 
 describe.each([
+  [
+    'an ordering pass',
+    'plan_sequence',
+    'another ordering pass',
+    'plan_sequence',
+    'Another ordering pass',
+  ],
   ['an onboarding', 'onboarding', 'an upgrade', 'onboarding_upgrade', 'upgrade or rollback'],
   ['an upgrade', 'onboarding_upgrade', 'an onboarding', 'onboarding', 'Onboarding is still'],
   ['an onboarding', 'onboarding', 'another onboarding', 'onboarding', 'Onboarding is already'],
 ])('reviving a failed %s', (_n, type, _o, otherType, refusal) => {
   describe.each(revivals)('by $name', (revival) => {
-    it.each(['created', 'queued', 'running', 'waiting_user'])(
-      `answers 409 and stays failed beside a live ${otherType} task (%s)`,
-      async (status) => {
-        const t = setup(type, revival, { type: otherType, status });
-        const res = await revival.request();
-        expect(res.status).toBe(409);
-        expect(await res.json()).toMatchObject({ error: expect.stringContaining(refusal) });
-        expect(t.task()).toMatchObject({ status: 'failed', orchestrationEpoch: 3 });
-        expect(h.add).not.toHaveBeenCalled();
-      },
-    );
+    it.each(
+      type === 'plan_sequence'
+        ? ['queued', 'running', 'waiting_user']
+        : ['created', 'queued', 'running', 'waiting_user'],
+    )(`answers 409 and stays failed beside a live ${otherType} task (%s)`, async (status) => {
+      const t = setup(type, revival, { type: otherType, status });
+      const res = await revival.request();
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: expect.stringContaining(refusal) });
+      expect(t.task()).toMatchObject({ status: 'failed', orchestrationEpoch: 3 });
+      expect(h.add).not.toHaveBeenCalled();
+    });
 
     it('answers 409 while the reset holds the root claim', async () => {
       const t = setup(type, revival, undefined, {
@@ -571,3 +579,19 @@ describe('T594 M1: live workflow actions retain admission under a root claim', (
     expect(res.status, await res.text()).toBe(200);
   });
 });
+
+it.each(['plan_build', 'plan_sequence'])(
+  'Skip names a %s blocker without Retry wording',
+  async (type) => {
+    const revival = revivals[4]!;
+    setup('plan_sequence', revival, { type, status: 'running' });
+    const response = await revival.request();
+    expect(response.status).toBe(409);
+    const body = (await response.json()) as { error: string };
+    expect(body).toMatchObject({
+      taskId: OTHER,
+      error: expect.stringContaining(type === 'plan_build' ? 'plan build' : 'ordering pass'),
+    });
+    expect(body.error).not.toContain('retrying');
+  },
+);

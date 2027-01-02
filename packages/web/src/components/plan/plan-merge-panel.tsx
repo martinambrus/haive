@@ -114,7 +114,7 @@ export function PlanMergePanel({
   const [discardedTaskId, setDiscardedTaskId] = useState<string | null>(null);
   const discardRequestedRef = useRef<string | null>(null);
   const [deadTaskId, setDeadTaskId] = useState<string | null>(null);
-  const [pausedTaskId, setPausedTaskId] = useState<string | null>(null);
+  const [heldTaskId, setHeldTaskId] = useState<string | null>(null);
 
   // Poll the task only while it is working, and stop the moment it parks or reaches
   // a terminal status — the same self-terminating shape the plan chat uses, so an
@@ -141,7 +141,7 @@ export function PlanMergePanel({
     setDiscardFailure(null);
     setDiscardedTaskId(null);
     setDeadTaskId(null);
-    setPausedTaskId(null);
+    setHeldTaskId(null);
     // An ended outcome survives the refresh to null, but belongs to no later conversation.
     if (taskId !== null) {
       discardRequestedRef.current = null;
@@ -203,7 +203,7 @@ export function PlanMergePanel({
         const taskDead = isTaskDead(res.task);
         setLiveStep(step);
         setDeadTaskId(taskDead ? taskId : null);
-        setPausedTaskId(res.task.pausedAt != null ? taskId : null);
+        setHeldTaskId(res.task.pausedAt != null || res.task.budgetParkedAt != null ? taskId : null);
         const ended = ENDED_MERGE_STATUSES.has(res.task.status);
         const settled = !taskDead && ((!discarding && isAwaitingFormInput(step)) || ended);
         if (settled || (taskDead && !polledDead)) onChangedRef.current();
@@ -241,7 +241,7 @@ export function PlanMergePanel({
   const canConfirm =
     decision?.type === 'select' && decision.options.some((option) => option.value === 'confirm');
   const working = merge !== null && !parked && !dead;
-  usePlanPending(reportActivity, busy || (working && pausedTaskId !== taskId));
+  usePlanPending(reportActivity, busy || (working && heldTaskId !== taskId));
 
   async function answer(decision: 'confirm' | 'revise'): Promise<void> {
     if (!merge) return;
