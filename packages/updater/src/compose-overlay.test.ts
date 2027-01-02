@@ -289,12 +289,20 @@ it.each([
   },
 );
 
+it('redacts a setting written in the colon form', async () => {
+  const value = randomUUID();
+  await writeFile(join(dir, '.env'), `EXTRA: ${value}\n`);
+  const error = await dk.composeFailure(dir, 'pull', { stderr: `refused ${value}`, code: 1 }, 500);
+  expect(error.message.endsWith('refused [redacted]')).toBe(true);
+});
+
 it.each([
   'EXTRA=${OTHER}suffix',
   'EXTRA=$SETTING',
   'EXTRA="$_OPTION"',
   'EXTRA="unterminated',
-  'EXTRA: unknown',
+  // `KEY: value` is a Compose assignment (envkeys.ts), so only a line with no separator is unknown.
+  'EXTRA unknown',
 ])('explains why stderr was withheld for %s', async (settings) => {
   await writeFile(join(dir, '.env'), settings);
   const stderr = randomUUID();
