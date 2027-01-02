@@ -523,6 +523,10 @@ export type PlanAdvisoryRequest = z.infer<typeof planAdvisoryRequestSchema>;
 
 export const planSnapshotSaveRequestSchema = z.object({
   push: z.boolean().optional().default(false),
+  pushApproval: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   commitMessage: z
     .string()
     .trim()

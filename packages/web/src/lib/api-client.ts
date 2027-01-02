@@ -1985,6 +1985,7 @@ export interface PlanSnapshotHealth {
    *  are HIDDEN only when git says there is none (false); null = the read failed,
    *  nothing is claimed and nothing is hidden. */
   hasOrigin: boolean | null;
+  pushPreview?: import('@haive/shared/git-origin').PushPreview;
   originUrl: string | null;
 }
 
@@ -2174,7 +2175,7 @@ export function getPlanSnapshot(repositoryId: string): Promise<PlanSnapshotHealt
 
 export function savePlanSnapshot(
   repositoryId: string,
-  body: { push?: boolean; commitMessage?: string } = {},
+  body: { push?: boolean; pushApproval?: string; commitMessage?: string } = {},
 ): Promise<PlanSnapshotSaveResult> {
   return api.post<PlanSnapshotSaveResult>(`${planBase(repositoryId)}/snapshot/save`, body);
 }

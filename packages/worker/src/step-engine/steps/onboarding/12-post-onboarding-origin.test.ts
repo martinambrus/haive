@@ -1,3 +1,5 @@
+import { fixtureBase, httpOrigin } from '../../../../test/support/git-http.js';
+import { onboardingPushStep } from './13-onboarding-push.js';
 import { randomBytes } from 'node:crypto';
 import { secretsService } from '@haive/shared';
 import { execFileSync } from 'node:child_process';
@@ -242,4 +244,69 @@ it('keeps a withheld address out of the onboarding approval', async () => {
   const detected = await postOnboardingStep.detect!(ctxFor(root));
   expect(detected.originWithheld).toBe(true);
   expect(JSON.stringify(detected).includes(prefix)).toBe(false);
+});
+
+it('T1124 shows every onboarding destination and refuses a changed pushurl before sync', async () => {
+  const root = await repo('none');
+  const ctx = ctxFor(root);
+  git(
+    root,
+    '-c',
+    'user.name=T',
+    '-c',
+    'user.email=t@example.test',
+    'commit',
+    '--allow-empty',
+    '-m',
+    'seed',
+  );
+  const first = join(fixtureBase, 'approved');
+  const second = join(fixtureBase, 'other');
+  for (const dir of [first, second]) git(root, 'init', '--bare', '-q', '-b', 'main', dir);
+  git(root, 'remote', 'add', 'origin', httpOrigin(first));
+  git(root, 'config', '--add', 'remote.origin.pushurl', httpOrigin(first));
+  git(
+    root,
+    'config',
+    '--add',
+    'remote.origin.pushurl',
+    httpOrigin(second).replace('://', '://secret-user:secret-password@') + '?secret-query',
+  );
+  const detected = await postOnboardingStep.detect!(ctx);
+  const form = postOnboardingStep.form!(ctx, detected);
+  expect
+    .soft(JSON.stringify(form))
+    .toContain(`Push: \`${httpOrigin(first)}\`, \`${httpOrigin(second)}\``);
+  expect
+    .soft(JSON.stringify([form, detected]))
+    .not.toMatch(/secret-user|secret-password|secret-query/);
+  await ctx.db.insert(schema.taskSteps).values({
+    taskId: TASK,
+    stepId: '12-post-onboarding',
+    stepIndex: 12,
+    round: 0,
+    title: 'Commit',
+    status: 'done',
+    detectOutput: detected,
+    output: { pushRequested: true },
+  });
+  git(root, 'config', '--replace-all', 'remote.origin.pushurl', httpOrigin(second));
+  const next = await onboardingPushStep.detect!(ctx);
+  expect(next).toMatchObject({
+    ready: false,
+    originError: expect.stringContaining('Every fetch and push address'),
+  });
+  expect(next.originError).toMatch(
+    /origin does not match what you approved in step 12.*commit.*local branch `main`.*Repositories page.*push.*by hand/i,
+  );
+  expect(next.originError).not.toMatch(/retry/i);
+  await expect(
+    onboardingPushStep.apply(ctx, {
+      detected: next,
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+    }),
+  ).rejects.toThrow(/Every fetch and push address/);
+  expect(git(second, 'for-each-ref')).toBe('');
 });

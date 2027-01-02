@@ -17,11 +17,12 @@ import {
   redactEditableGitUrl,
   redactGitUrl,
 } from '@haive/shared/schemas';
-import { code } from '../../markdown-literal.js';
+import { pushOriginNote, pushDestination } from '../../push-preview.js';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import {
   OriginUrlError,
+  PUSH_MISMATCH,
   buildCredentialHelper,
   taskRemoteUrl,
   ensureOrigin,
@@ -38,8 +39,8 @@ import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { putBackProjections, warnStep } from '../../../project-state/branch-revert.js';
 
 const MANUAL_CREDENTIAL_VALUE = '';
-const PUSH_MISMATCH =
-  'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.';
+const UNLINKED_PUSH =
+  'This task is no longer linked to a repository, so Haive cannot check where a push would go.';
 
 type PushOrigin = Awaited<ReturnType<typeof getOriginIdentities>>;
 class AddedOriginMismatch extends Error {}
@@ -279,6 +280,12 @@ interface PushGateDetect extends PushOriginSnapshot {
   baseBranch?: string | null;
 }
 
+function pushUnavailable(detected: PushGateDetect) {
+  return (
+    detected.originError ?? (detected.hasOrigin && !detected.repositoryId ? UNLINKED_PUSH : null)
+  );
+}
+
 interface PushGateApply {
   pushed: boolean;
   remote: string | null;
@@ -434,16 +441,18 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
       };
     }
 
-    if (detected.originError) {
+    const reason = pushUnavailable(detected);
+    if (reason) {
       return {
         title: 'Gate 4: Push',
         description: descriptionLines.join('\n'),
         fields: [
+          ...pushOriginNote(detected, false),
           {
             type: 'note',
             id: 'originError',
             label: 'Push unavailable',
-            body: detected.originError,
+            body: reason,
             variant: 'warning',
           },
         ],
@@ -452,45 +461,16 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     }
 
     if (detected.hasOrigin) {
-      const { addresses } = detected;
-      const notes: FormSchema['fields'] = [];
-      if (addresses) {
-        const refused = detected.repositoryId !== null && addresses.mismatch;
-        const lines = [
-          `Fetch: ${addresses.fetch.map(code).join(', ')}`,
-          `Push: ${addresses.push.map(code).join(', ')}`,
-        ];
-        if (addresses.pushDiffers)
-          lines.push('The push address differs from the first fetch address.');
-        if (
-          (refused || addresses.pushDiffers) &&
-          addresses.fetch[0] !== 'address withheld' &&
-          addresses.fetch.concat(addresses.push).every((url) => url === addresses.fetch[0])
-        )
-          lines.push(
-            'The addresses differ only in a hidden part (a login, query or fragment) or in spelling, such as an explicit port or letter case.',
-          );
-        if (refused) lines.push(PUSH_MISMATCH);
-        notes.push({
-          type: 'note',
-          id: 'originAddresses',
-          label: refused ? 'Push will be refused' : 'Origin addresses',
-          variant: refused ? 'warning' : 'info',
-          body: lines.join('\n\n'),
-        });
-      }
       const pushLabel = `Push ${detected.branch ?? 'HEAD'} to origin`;
       return {
         title: 'Gate 4: Push',
         description: descriptionLines.join('\n'),
         fields: [
-          ...notes,
+          ...pushOriginNote(detected),
           {
             type: 'checkbox',
             id: 'push',
-            label: addresses
-              ? pushLabel
-              : `${pushLabel} (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'})`,
+            label: pushLabel + pushDestination(detected),
             default: false,
           },
           detected.savedRemoteUrl === null && detected.boundCredentialId != null
@@ -599,9 +579,14 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
         message: detected.originError,
       };
     }
+    const reason = pushUnavailable(detected);
     if (!values.push) {
-      return { pushed: false, remote: null, branch: detected.branch, message: 'push skipped' };
+      // A preset push auto-submits the form, so the note may never be seen: keep its reason.
+      const why =
+        detected.presetPushRequested && reason ? `push skipped: ${reason}` : 'push skipped';
+      return { pushed: false, remote: null, branch: detected.branch, message: why };
     }
+    if (reason) throw new Error(reason);
     if (!detected.hasGit) {
       return { pushed: false, remote: null, branch: null, message: 'no git repo' };
     }
@@ -615,8 +600,9 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     // (no embedded token); we persist that, never the credentialed URL.
     const liveOrigin = await readPushOrigin(workspace);
     const hasOrigin = liveOrigin !== null;
+    if (hasOrigin && !detected.repositoryId) throw new Error(UNLINKED_PUSH);
     // A newly configured origin cannot supply the address the person approved.
-    const useFormRemote = !hasOrigin || (detected.repositoryId !== null && !detected.hasOrigin);
+    const useFormRemote = !hasOrigin || !detected.hasOrigin;
     let remoteUrl = liveOrigin?.identities[0] ?? null;
     if (useFormRemote) {
       const suppliedUrl = (
@@ -667,7 +653,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
             ? 'Push skipped: use Change remote on the Repositories page (/repos) to change the saved remote or credential, then retry this step.'
             : PUSH_MISMATCH,
         );
-    } else if (!hasOrigin) {
+    } else {
       if (credentialId) await buildCredentialHelper(ctx.db, credentialId, ctx.userId, remoteUrl);
       await ensureOrigin(workspace, remoteUrl!);
     }
@@ -679,6 +665,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
 
     const setUpstream = hasOrigin ? values.setUpstream !== false : true;
     await pushBranch({
+      approvedOrigin: gitRemoteIdentity(remoteUrl!),
       cwd: workspace,
       branch,
       setUpstream,

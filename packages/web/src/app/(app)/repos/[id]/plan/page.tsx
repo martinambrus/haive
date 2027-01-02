@@ -66,6 +66,7 @@ import { PlanTree } from '@/components/plan/plan-tree';
 import { PlanDeleteDialog } from '@/components/plan/plan-delete-dialog';
 import { PlanStarter } from '@/components/plan/plan-starter';
 import { PlanMergePanel } from '@/components/plan/plan-merge-panel';
+import { PushAddresses } from '@/components/repos/push-preview';
 import { isWithheldGitUrl } from '@haive/shared/schemas';
 import { LinkOriginDialog } from '@/components/repos/link-origin-dialog';
 import { ProjectStateConflictsBanner } from '@/components/project-state-conflicts-banner';
@@ -471,7 +472,16 @@ export default function PlanPage() {
     setPullReport(null);
     setConflict(null);
     try {
-      const result = await savePlanSnapshot(repositoryId, { push });
+      if (push && snapshot?.hasOrigin === null) {
+        setError(
+          'The origin could not be read. Refresh the page to review the destination before choosing Save & push again.',
+        );
+        return;
+      }
+      const result = await savePlanSnapshot(repositoryId, {
+        push,
+        ...(push && snapshot?.pushPreview ? { pushApproval: snapshot.pushPreview.approval } : {}),
+      });
       // A conflict is neither success nor failure: nothing was pushed, nothing was
       // lost, and the next move is a conversation rather than a retry. It arrives as
       // a RESULT because a job error crosses the queue as a bare string and the paths
@@ -950,6 +960,7 @@ export default function PlanPage() {
                   one affordance that fixes that takes their place instead. */}
               {showsPushAndPull(snapshot) ? (
                 <>
+                  {snapshot?.pushPreview && <PushAddresses preview={snapshot.pushPreview} />}
                   {/* Both are gated on an open merge conversation: it owns the
                       scratch worktree and is the thing that will land the remote,
                       so either one underneath it would race the checkout it is
@@ -962,7 +973,7 @@ export default function PlanPage() {
                     title={
                       merge
                         ? 'Finish or discard the open merge conversation first'
-                        : `Refresh, commit and push the portable plan snapshot to ${isWithheldGitUrl(snapshot?.originUrl) ? 'origin (address withheld)' : (snapshot?.originUrl ?? 'origin')}`
+                        : `Refresh, commit and push the portable plan snapshot to ${snapshot?.pushPreview?.push.join(', ') ?? (isWithheldGitUrl(snapshot?.originUrl) ? 'origin (address withheld)' : (snapshot?.originUrl ?? 'origin'))}`
                     }
                   >
                     <CloudUpload className="mr-1 h-3.5 w-3.5" />

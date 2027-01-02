@@ -45,6 +45,10 @@ import {
   taskRemoteUrl,
   gitRun,
   pushBranch,
+  approvedOrigin,
+  onboardingPushMismatch,
+  PushMismatchError,
+  type OriginSnapshot,
   scrubSecret,
 } from '../repo/git-push.js';
 import { gitOperationInProgress, mergeStateHeld } from '../repo/git-operation.js';
@@ -874,7 +878,12 @@ async function reachDone(
     const fv = (current.formValues ?? {}) as { credentialId?: string; setUpstream?: boolean };
     let upstreamError: string | undefined;
     try {
+      const snapshot = current.detectOutput as
+        (OriginSnapshot & { approval?: OriginSnapshot }) | null;
       ({ upstreamError } = await pushBranch({
+        approvedOrigin: await approvedOrigin(
+          params.stepDef.metadata.id === '13-onboarding-push' ? snapshot?.approval : snapshot,
+        ),
         cwd: ctx.repoPath,
         branch: state.baseBranch,
         sha,
@@ -891,9 +900,11 @@ async function reachDone(
         params,
         pushing,
         // The base may only have been ahead of origin, with nothing merged.
-        `Pushing '${state.baseBranch}' to origin failed: ${safeErrorMessage(
-          err,
-        )} The local '${state.baseBranch}' keeps its commits — retry the push.`,
+        err instanceof PushMismatchError && params.stepDef.metadata.id === '13-onboarding-push'
+          ? onboardingPushMismatch(state.baseBranch)
+          : `Pushing '${state.baseBranch}' to origin failed: ${safeErrorMessage(
+              err,
+            )} The local '${state.baseBranch}' keeps its commits — retry the push.`,
       );
       return {
         resolved: false,

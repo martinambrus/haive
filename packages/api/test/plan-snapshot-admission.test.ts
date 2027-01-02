@@ -645,3 +645,19 @@ describe.each(['save', 'pull'] as const)('snapshot %s admission', (kind) => {
     expect(mirror[kind]).not.toHaveBeenCalled();
   });
 });
+
+it('passes the reviewed destination to the plan save queue', async () => {
+  const pushApproval = '2'.repeat(64);
+  const res = await app.request(`/${REPO}/plan/snapshot/save`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ push: true, pushApproval }),
+  });
+  expect(res.status).toBe(200);
+  expect(savePlanMirror).toHaveBeenCalledWith({
+    repositoryId: REPO,
+    userId: USER,
+    push: true,
+    pushApproval,
+  });
+});

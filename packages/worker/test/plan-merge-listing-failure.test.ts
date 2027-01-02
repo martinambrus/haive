@@ -1,3 +1,4 @@
+import { pushApproval } from '@haive/shared/git-origin';
 import { createPlanCheckoutDb, PLAN_REPO_ID, PLAN_USER_ID } from './support/plan-checkout-db.js';
 import { fixtureBase, networkGitArgs, httpOrigin } from './support/git-http.js';
 import { execFileSync } from 'node:child_process';
@@ -158,9 +159,12 @@ describe('a Save or Pull merge whose unmerged listing fails', () => {
     const before = git(h.repo, 'rev-parse', 'HEAD');
     shim = await failGit(LISTING);
     await expect(
-      save({ repositoryId: PLAN_REPO_ID, userId: PLAN_USER_ID, push: true } as Parameters<
-        typeof save
-      >[0]),
+      save({
+        repositoryId: PLAN_REPO_ID,
+        userId: PLAN_USER_ID,
+        push: true,
+        pushApproval: pushApproval(git(h.repo, 'remote', 'get-url', 'origin')),
+      } as Parameters<typeof save>[0]),
     ).rejects.toThrow(/git diff .* failed in /);
     await shim.restore();
     shim = null;
@@ -182,7 +186,12 @@ describe.each(['save', 'pull'])('%s with origin ahead', (operation) => {
     if (!unfinished) git(h.repo, 'worktree', 'lock', scratch);
     const admin = git(scratch, 'rev-parse', '--absolute-git-dir');
     writeFileSync(path.join(scratch, 'notes'), 'keep');
-    const payload = { repositoryId: PLAN_REPO_ID, userId: PLAN_USER_ID, push: true };
+    const payload = {
+      repositoryId: PLAN_REPO_ID,
+      userId: PLAN_USER_ID,
+      push: true,
+      pushApproval: pushApproval(git(h.repo, 'remote', 'get-url', 'origin')),
+    };
     if (operation === 'save') {
       expect(await save(payload)).toMatchObject({ pushed: true });
       expect(h.push).toHaveBeenCalledWith(

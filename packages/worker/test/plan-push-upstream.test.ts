@@ -1,3 +1,4 @@
+import { pushApproval } from '@haive/shared/git-origin';
 import {
   createPlanCheckoutDb,
   PLAN_REPO_ID,
@@ -7,6 +8,9 @@ import {
 } from './support/plan-checkout-db.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
+
+const originUrl = 'https://example.test/plan';
+const approval = pushApproval(originUrl);
 
 const h = vi.hoisted(() => ({
   warning: vi.fn(),
@@ -32,8 +36,9 @@ const h = vi.hoisted(() => ({
   advance: vi.fn(),
   recordError: vi.fn(),
   remove: vi.fn(),
-  detectOrigin: vi.fn(),
-  realDetectOrigin: null as unknown as (cwd: string) => Promise<boolean>,
+  getOriginIdentities: vi.fn(),
+  realGetOriginIdentities:
+    null as unknown as typeof import('../src/repo/git-push.js').getOriginIdentities,
 }));
 // This pin/upstream fixture has no project-state record or real DB/filesystem. Keep
 // that projection boundary inert; its integration has separate push/SQL coverage.
@@ -56,10 +61,10 @@ vi.mock('../src/repo/git-workspace.js', () => ({
 vi.mock('../src/repo/refresh.js', () => ({ checkoutHoldingTasks: async () => 0 }));
 vi.mock('../src/repo/git-push.js', async (original) => {
   const real = await original<typeof import('../src/repo/git-push.js')>();
-  h.realDetectOrigin = real.detectOrigin;
+  h.realGetOriginIdentities = real.getOriginIdentities;
   return {
     ...real,
-    detectOrigin: (cwd: string) => h.detectOrigin(cwd),
+    getOriginIdentities: (cwd: string) => h.getOriginIdentities(cwd),
     pushBranch: h.push,
     gitRun: async (_cwd: string, args: string[]) => {
       if (args.join(' ') === 'rev-parse --verify refs/heads/main^{commit}') {
@@ -138,7 +143,7 @@ beforeEach(() => {
   h.aside.mockReset().mockResolvedValue({ outcome: 'set-aside', kept: new Map() });
   h.land.mockReset().mockImplementation(async () => h.sha);
   h.branch = { code: 0, stdout: 'main', stderr: '' };
-  h.detectOrigin.mockReset().mockResolvedValue(true);
+  h.getOriginIdentities.mockReset().mockResolvedValue({ identities: [originUrl], withheld: false });
   h.recordError.mockResolvedValue(undefined);
   h.push.mockResolvedValue({});
   h.db = createPlanCheckoutDb();
@@ -154,6 +159,7 @@ const confirm = () => {
     userId: PLAN_USER_ID,
   } as StepContext;
   const detected = {
+    pushOrigin: { originUrl },
     repositoryId: PLAN_REPO_ID,
     branch: 'main',
     worktreePath: '/repo/merge',
@@ -176,7 +182,16 @@ const confirm = () => {
 };
 
 const runs: Array<[string, () => Promise<unknown>]> = [
-  ['save', () => save({ repositoryId: PLAN_REPO_ID, userId: PLAN_USER_ID, push: true })],
+  [
+    'save',
+    () =>
+      save({
+        repositoryId: PLAN_REPO_ID,
+        userId: PLAN_USER_ID,
+        pushApproval: approval,
+        push: true,
+      }),
+  ],
   ['planMergeStep.apply', confirm],
 ];
 

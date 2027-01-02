@@ -409,6 +409,7 @@ async function confirm(switchBeforeApply = false) {
     userId: 'u1',
   } as StepContext;
   const detected = {
+    pushOrigin: { originUrl: httpOrigin(origin) },
     repositoryId: 'r1',
     branch: 'main',
     worktreePath: wt,

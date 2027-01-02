@@ -1,3 +1,4 @@
+import { pushApproval } from '@haive/shared/git-origin';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -39,6 +40,13 @@ import { gateContext, identity } from './support/nested-repo.js';
 vi.mock('../src/repo/git-push.js', async (original) => ({
   ...(await original<typeof import('../src/repo/git-push.js')>()),
   detectOrigin: async () => true,
+  pushOriginSnapshot: async (cwd: string) => ({
+    originUrl: await git(cwd, 'remote', 'get-url', 'origin'),
+  }),
+  getOriginIdentities: async (cwd: string) => ({
+    identities: [await git(cwd, 'remote', 'get-url', 'origin')],
+    withheld: false,
+  }),
   getOriginUrl: async (cwd: string) => git(cwd, 'remote', 'get-url', 'origin'),
   originGitRun: (cwd: string, args: string[], _owner: unknown, env?: Record<string, string>) =>
     gitRun(cwd, args, env, { allowFileTransport: true }),
@@ -420,6 +428,10 @@ function planSite(local: string) {
   const fetch = vi.spyOn(transport, 'originGitRun');
   const open = vi.spyOn(merge, 'openMerge');
   const payload = { repositoryId, userId, push: true };
+  const approve = async () => ({
+    ...payload,
+    pushApproval: pushApproval(await git(local, 'remote', 'get-url', 'origin')),
+  });
   const detect = () => planMergeStep.detect!({ ...gateContext(local), db, taskId, userId });
   const integrate = () =>
     integrateOrigin({
@@ -434,8 +446,8 @@ function planSite(local: string) {
   return {
     detect,
     integrate,
-    saveData: () => saveHaiveData(payload),
-    save: () => save(payload),
+    saveData: async () => saveHaiveData(await approve()),
+    save: async () => save(await approve()),
     pull: () => pull(payload),
     open,
     fetch,

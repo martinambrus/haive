@@ -57,7 +57,15 @@ import {
 import { getDb } from '../db.js';
 import { getBullRedis } from '../redis.js';
 import { resolveGitEnv } from '../secrets/user-git-identity.js';
-import { detectOrigin, gitRun, pushBranch } from '../repo/git-push.js';
+import { pushApproval } from '@haive/shared/git-origin';
+import {
+  detectOrigin,
+  getOriginIdentities,
+  matchesOrigin,
+  gitRun,
+  pushBranch,
+  PushMismatchError,
+} from '../repo/git-push.js';
 import { gitGaveNoAnswer } from '../repo/git-exec.js';
 import {
   detachedWorktrees,
@@ -608,6 +616,7 @@ export async function saveCore(
   const repo = await requireOwnedRepository(payload.repositoryId, payload.userId);
   let files: string[] = [];
   let repoPath = '';
+  let committed = false;
   let failureCode: HaiveDataFailure['code'] = 'save_failed';
   try {
     const prepared = await seams.prepare(repo, payload);
@@ -625,7 +634,8 @@ export async function saveCore(
     const identity = Object.keys(resolved).length > 0 ? resolved : FALLBACK_GIT_IDENTITY;
     const message = payload.commitMessage?.trim() || prepared.message || 'docs: save project plan';
     const scope = { repo, payload, repoPath, message, identity };
-    let { committed, commitSha } = await seams.commit(scope);
+    let commitSha: string | null;
+    ({ committed, commitSha } = await seams.commit(scope));
 
     // The commit has landed: only a push needs the branch, so a failed read fails only a push.
     failureCode = 'branch_unreadable';
@@ -644,11 +654,15 @@ export async function saveCore(
           code: 'detached_head',
         });
       failureCode = 'origin_unreadable';
-      if (!(await detectOrigin(repoPath))) {
+      const origin = await getOriginIdentities(repoPath);
+      if (!origin) {
         throw new SavePreconditionError('this repository has no origin remote to push to', {
           code: 'no_origin',
         });
       }
+      const approved = origin.identities[0]!;
+      if (!matchesOrigin(origin, approved) || payload.pushApproval !== pushApproval(approved))
+        throw new PushMismatchError();
       failureCode = 'integration_failed';
       const kept: KeptFiles = new Map();
       const before = await headCommit(repoPath);
@@ -732,6 +746,7 @@ export async function saveCore(
         });
       failureCode = 'push_failed';
       ({ upstreamError } = await pushBranch({
+        approvedOrigin: approved,
         sha: pushedHead,
         cwd: repoPath,
         branch,
@@ -755,6 +770,15 @@ export async function saveCore(
       ...(upstreamError ? { upstreamError } : {}),
     });
   } catch (err) {
+    if (err instanceof PushMismatchError) {
+      const outcome = committed
+        ? 'Push skipped. Your commit was kept locally.'
+        : 'Nothing was pushed.';
+      const message =
+        outcome +
+        ' Every fetch and push address of origin must match the approved destination. Remove extra addresses or push rewrites in the repository terminal, or use Change remote on the Repositories page. Refresh the page, review the destination and choose Save & push again.';
+      throw new PlanMirrorRefusal(message, { code: 'origin_mismatch', message });
+    }
     if (seams.onFailure) seams.onFailure(err, failureCode);
     else if (!(err instanceof PlanMirrorRefusal)) {
       await recordPlanMirrorError(getDb(), repo.id, err).catch(() => undefined);

@@ -294,6 +294,7 @@ describe('git-push helpers', () => {
       await git(work, ['tag', 'main']);
       await git(work, ['commit', '--allow-empty', '-m', 'branch tip']);
       const res = await pushBranch({
+        approvedOrigin: httpOrigin(bare),
         cwd: work,
         branch: 'main',
         setUpstream: true,
@@ -325,7 +326,14 @@ describe('git-push helpers', () => {
         await git(work, ['config', 'branch.main.remote', 'origin']);
         await git(work, ['config', 'branch.main.merge', target]);
       }
-      await pushBranch({ cwd: work, branch: 'main', setUpstream: false, db: stubDb, userId: 'u1' });
+      await pushBranch({
+        approvedOrigin: httpOrigin(bare),
+        cwd: work,
+        branch: 'main',
+        setUpstream: false,
+        db: stubDb,
+        userId: 'u1',
+      });
       const tip = (await git(work, ['rev-parse', 'HEAD'])).trim();
       expect((await git(bare, ['show-ref'])).trim()).toBe(`${tip} ${target}`);
     } finally {
@@ -345,7 +353,14 @@ describe('git-push helpers', () => {
       );
       expect(stderr.trim()).not.toBe('');
       await expect(
-        pushBranch({ cwd: work, branch: 'HEAD', setUpstream: true, db: stubDb, userId: 'u1' }),
+        pushBranch({
+          approvedOrigin: httpOrigin(bare),
+          cwd: work,
+          branch: 'HEAD',
+          setUpstream: true,
+          db: stubDb,
+          userId: 'u1',
+        }),
       ).rejects.toThrow(stderr.trim().split('\n')[0]);
     } finally {
       await rm(work, { recursive: true, force: true });
@@ -363,6 +378,7 @@ describe('git-push helpers', () => {
       await git(work, ['tag', 'origin/main']);
       await git(work, ['config', 'remote.origin.push', 'refs/heads/*:refs/for/*']);
       const res = await pushBranch({
+        approvedOrigin: httpOrigin(bare),
         cwd: work,
         branch: 'main',
         sha,
@@ -393,6 +409,7 @@ describe('git-push helpers', () => {
         // The resolver can have recorded this ref during the pre-push sync.
         await git(work, ['update-ref', 'refs/remotes/origin/main', sha]);
         const res = await pushBranch({
+          approvedOrigin: httpOrigin(bare),
           cwd: work,
           branch: 'main',
           sha,
@@ -436,6 +453,7 @@ describe('git-push helpers', () => {
           { exit: 91, stderr: 'secret diagnostics' },
         );
         const result = await pushBranch({
+          approvedOrigin: httpOrigin(bare),
           cwd: work,
           branch: 'main',
           sha,
@@ -475,6 +493,7 @@ describe('git-push helpers', () => {
         await writeFile(path.join(work, '.git/config.lock'), '');
         const sha = (await git(work, ['rev-parse', 'main'])).trim();
         const res = await pushBranch({
+          approvedOrigin: httpOrigin(bare),
           cwd: work,
           branch: 'main',
           sha,
@@ -498,7 +517,14 @@ describe('git-push helpers', () => {
     const other = await mkdtemp(path.join(fixtureBase, 'gp-other-'));
     try {
       await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
-      await pushBranch({ cwd: work, branch: 'main', setUpstream: false, db: stubDb, userId: 'u1' });
+      await pushBranch({
+        approvedOrigin: httpOrigin(bare),
+        cwd: work,
+        branch: 'main',
+        setUpstream: false,
+        db: stubDb,
+        userId: 'u1',
+      });
       // Advance the bare origin from a second clone so `work` is now behind.
       await git(other, ['clone', httpOrigin(bare), '.']);
       await writeFile(path.join(other, 'g.txt'), 'two\n', 'utf8');
@@ -509,7 +535,14 @@ describe('git-push helpers', () => {
       await writeFile(path.join(work, 'f.txt'), 'one-local\n', 'utf8');
       await git(work, ['commit', '-am', 'local edit']);
       await expect(
-        pushBranch({ cwd: work, branch: 'main', setUpstream: false, db: stubDb, userId: 'u1' }),
+        pushBranch({
+          approvedOrigin: httpOrigin(bare),
+          cwd: work,
+          branch: 'main',
+          setUpstream: false,
+          db: stubDb,
+          userId: 'u1',
+        }),
       ).rejects.toThrow(/git push failed/);
     } finally {
       await rm(work, { recursive: true, force: true });

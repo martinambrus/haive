@@ -272,11 +272,13 @@ async function divergeBase(parent: string, wt: string): Promise<void> {
   await git(parent, ['commit', '-am', 'edit base on main']);
 }
 
+const fixtureOrigins = new Map<string, string>();
 /** Give `parent` an `origin` (a fresh bare) and push its current `main`. */
 async function pushParentMainToOrigin(parent: string, prefix = 'wt-origin-'): Promise<string> {
   const bare = await mkdtemp(path.join(fixtureBase, prefix));
   await git(bare, ['init', '--bare', '-b', 'main']);
   await git(parent, ['remote', 'add', 'origin', httpOrigin(bare)]);
+  fixtureOrigins.set(parent, httpOrigin(bare));
   await git(parent, ['push', '-u', 'origin', 'main']);
   return bare;
 }
@@ -309,7 +311,7 @@ function det(wt: string, over: Partial<Det> = {}): Det {
     uncommitted: { count: 0, paths: [] },
     repositoryId: 'r1',
     hasOrigin: false,
-    originUrl: null,
+    originUrl: fixtureOrigins.get(path.resolve(wt, '../../..')) ?? null,
     boundCredentialId: null,
     credentials: [],
     prWorkflowAvailable: false,
@@ -1722,9 +1724,9 @@ describe('12 merge choices on Retry', () => {
       const { parent, wt } = await setupWorktree();
       try {
         const { h, ctx, run } = passes(parent);
+        const bare = await pushParentMainToOrigin(parent);
         const detected = det(wt, { hasOrigin: true });
         const first = { action: 'merge_remove', pushBase: true };
-        const bare = await pushParentMainToOrigin(parent);
         const remote = await revOf(bare, 'main');
         await git(parent, ['remote', 'remove', 'origin']);
         expect((await run(detected, first)).resolved).toBe(false);
@@ -2493,8 +2495,8 @@ describe('12 merge choices on Retry', () => {
       const { parent, wt } = await setupWorktree();
       try {
         const { h, run } = passes(parent);
-        const detected = det(wt, { hasOrigin: true });
         const bare = await pushParentMainToOrigin(parent);
+        const detected = det(wt, { hasOrigin: true });
         await run(detected, { action: 'merge_remove', pushBase: false });
         const squashing = h.stateWrites.find((s) => s.phase === 'squashing' && !s.squashCommitSha)!;
         await git(parent, ['reset', '--soft', squashing.baseShaBefore!]);
@@ -2760,8 +2762,8 @@ describe('12 merge choices on Retry', () => {
     const { parent, wt } = await setupWorktree();
     try {
       const { h, run } = passes(parent);
-      const detected = det(wt, { hasOrigin: true });
       const bare = await pushParentMainToOrigin(parent);
+      const detected = det(wt, { hasOrigin: true });
       const base = (await git(parent, ['rev-parse', 'main'])).trim();
       const first = { action: 'merge_remove', squashMerge: false };
       expect((await run(detected, first)).resolved).toBe(true);
@@ -2792,8 +2794,8 @@ describe('12 merge choices on Retry', () => {
     const { parent, wt } = await setupWorktree();
     try {
       const { h, ctx, opts, run } = passes(parent);
-      const detected = det(wt, { hasOrigin: true });
       const bare = await pushParentMainToOrigin(parent);
+      const detected = det(wt, { hasOrigin: true });
       const first = { action: 'merge_remove', squashMerge: false, pushBase: false };
       expect((await run(detected, first)).resolved).toBe(true);
       const landed = h.getState();
@@ -3379,11 +3381,15 @@ describe('12 merge phase + apply (real git)', () => {
     try {
       await git(bare, ['init', '--bare', '-b', 'main']);
       await git(parent, ['remote', 'add', 'origin', httpOrigin(bare)]);
-      const { merge, state } = await mergeThenApply(parent, det(wt, { hasOrigin: true }), {
-        action: 'merge_remove',
-        pushBase: true,
-        setUpstream: true,
-      });
+      const { merge, state } = await mergeThenApply(
+        parent,
+        det(wt, { hasOrigin: true, originUrl: httpOrigin(bare) }),
+        {
+          action: 'merge_remove',
+          pushBase: true,
+          setUpstream: true,
+        },
+      );
       expect(merge.resolved).toBe(true);
       expect(state?.merged).toBe(true);
       expect(state?.pushed).toBe(true);
@@ -5142,14 +5148,19 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
           ...snapshot,
           prWorkflowAvailable: true,
         });
-        await worktreeCleanupStep.apply(
-          mkCtx(parent, h.db),
-          applyArgs(detected, {
-            action: 'create_pr',
-            prCredentialId: 'cred-1',
-            prBaseBranch: 'main',
-          }),
-        );
+        const create = () =>
+          worktreeCleanupStep.apply(
+            mkCtx(parent, h.db),
+            applyArgs(detected, {
+              action: 'create_pr',
+              prCredentialId: 'cred-1',
+              prBaseBranch: 'main',
+            }),
+          );
+        await expect(create()).rejects.toThrow(/Every fetch and push address/);
+        expect(await gitCode(bare, ['rev-parse', '--verify', 'feature/x'])).not.toBe(0);
+        await git(parent, ['remote', 'set-url', 'origin', approved]);
+        await create();
         expect(resolveForgeContext).toHaveBeenLastCalledWith(
           expect.objectContaining({ remoteUrl: approved }),
         );
@@ -6376,7 +6387,7 @@ describe('12 worktree cleanup form', () => {
           {
             value: 'create_pr',
             label:
-              'Open a pull request from feature/x into main (keep the worktree until it merges)',
+              'Push feature/x to origin (`https://github.com/o/r.git`) and open a pull request into main (keep the worktree until it merges)',
           },
           {
             value: 'remove_only',
@@ -7642,7 +7653,9 @@ describe('#280 fix1 squash warnings and halt', () => {
       await git(parent, ['commit', '-m', 'person']);
       await git(parent, ['merge', '--no-ff', 'feature/x', '-m', 'merge']);
       fetchProbe.upstreamError = 'tracking unavailable';
-      const h = makeDb();
+      const detected = det(wt, { hasOrigin: true });
+      const formValues = { action: 'merge_remove', pushBase: true };
+      const h = makeDb({ stepInputs: { detectOutput: detected, formValues } });
       const state: MergeResolveState = {
         mode: 'same-branch',
         phase: 'squashing',
@@ -7665,7 +7678,7 @@ describe('#280 fix1 squash warnings and halt', () => {
           await resolveMergePhase(
             h.db as never,
             step,
-            mkCurrent(det(wt), { action: 'merge_remove', pushBase: true }, state),
+            mkCurrent(detected, formValues, state),
             mkCtx(parent, h.db),
             mkParams(h.db),
           )
@@ -8537,4 +8550,54 @@ describe('12 cleanup and submodule history (real git)', () => {
       }
     },
   );
+});
+
+describe('T1124 cleanup push approval', () => {
+  it.each(['merge_remove', 'create_pr'])('refuses a second pushurl during %s', async (action) => {
+    const { parent, wt } = await setupWorktree();
+    const bare = await pushParentMainToOrigin(parent);
+    const other = await mkdtemp(path.join(fixtureBase, 'unapproved-'));
+    await git(other, ['init', '--bare', '-b', 'main']);
+    const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    try {
+      const ctx = detectCtx(parent, wt);
+      await git(parent, ['config', '--add', 'remote.origin.pushurl', httpOrigin(bare)]);
+      await git(parent, [
+        'config',
+        '--add',
+        'remote.origin.pushurl',
+        httpOrigin(other) + '?secret-query',
+      ]);
+      const detected = await worktreeCleanupStep.detect!(ctx);
+      const form = formOf(ctx, detected);
+      expect
+        .soft(JSON.stringify(form))
+        .toContain(`Push: \`${httpOrigin(bare)}\`, \`${httpOrigin(other)}\``);
+      expect.soft(JSON.stringify([form, detected])).not.toContain('secret-query');
+      await git(parent, ['config', '--replace-all', 'remote.origin.pushurl', httpOrigin(other)]);
+      if (action === 'merge_remove') {
+        const { merge } = await mergeThenApply(parent, detected, { action, pushBase: true });
+        expect.soft(merge).toMatchObject({
+          resolved: false,
+          result: { error: expect.stringContaining('Every fetch and push address') },
+        });
+      } else {
+        openPullRequest.mockClear();
+        await expect(
+          worktreeCleanupStep.apply(
+            mkCtx(parent, makeDb().db),
+            applyArgs(
+              { ...detected, prWorkflowAvailable: true, repositoryId: 'r1' },
+              { action, prCredentialId: 'cred-1', prBaseBranch: 'main' },
+            ),
+          ),
+        ).rejects.toThrow(/Every fetch and push address/);
+        expect(openPullRequest).not.toHaveBeenCalled();
+      }
+      expect(await git(other, ['for-each-ref'])).toBe('');
+    } finally {
+      config.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
 });

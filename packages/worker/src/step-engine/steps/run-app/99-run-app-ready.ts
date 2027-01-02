@@ -32,7 +32,16 @@ import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { buildCommitDiffArtifact } from '../workflow/_commit-diff.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.js';
-import { detectOrigin, gitRun, pushBranch } from '../../../repo/git-push.js';
+import { pushOriginNote, pushDestination } from '../../push-preview.js';
+import {
+  approvedOrigin,
+  PushMismatchError,
+  pushOriginSnapshot,
+  savedTaskRemote,
+  type PushOriginSnapshot,
+  gitRun,
+  pushBranch,
+} from '../../../repo/git-push.js';
 import {
   unregisteredGitlinks,
   unregisteredGitlinksMessage,
@@ -156,8 +165,12 @@ async function recoverSessionCommit(
   }
   return recorded;
 }
+const PUSH_BY_HAND =
+  'To push by hand, open the repository terminal, check the current branch and inspect all origin addresses with `git remote -v`, correct any unexpected addresses, then run `git push origin HEAD` from the intended branch.';
+const RUN_APP_MISMATCH =
+  'Every fetch and push address of origin must match the approved destination.';
 
-export interface RunAppReadyDetect {
+export interface RunAppReadyDetect extends Partial<PushOriginSnapshot> {
   /** Runtime mode + URL the app is serving on (resolved via ensureAppServing). */
   mode: 'ddev' | 'app-runner' | 'host' | 'none';
   appUrl: string | null;
@@ -368,7 +381,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     const hasGit = gitStatus === 'ok';
 
     let branch: string | null = null;
-    let hasOrigin = false;
+    let origin: PushOriginSnapshot = { originUrl: null };
     let originError: string | null = null;
     let branchError: string | null = null;
     let dirtyFiles = 0;
@@ -388,11 +401,11 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         );
       }
       try {
-        hasOrigin = await detectOrigin(workspacePath);
+        origin = await pushOriginSnapshot(workspacePath, await savedTaskRemote(ctx));
       } catch (err) {
-        originError = err instanceof Error ? err.message : String(err);
+        originError = safeErrorMessage(err);
         ctx.logger.warn(
-          { err, workspacePath },
+          { ...safeErrorDetails(err), taskId: ctx.taskId },
           'run-app-ready: origin remote unreadable; push not offered',
         );
       }
@@ -473,7 +486,8 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       workspacePath,
       hasGit,
       branch,
-      hasOrigin,
+      ...origin,
+      hasOrigin: origin.originUrl !== null,
       originError,
       branchError,
       dirtyFiles,
@@ -572,10 +586,10 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       });
     }
     if (detected.hasOrigin && !detected.branchError) {
-      fields.push({
+      fields.push(...pushOriginNote(detected), {
         type: 'checkbox',
         id: 'push',
-        label: `Push ${detected.branch ?? 'this branch'} to origin before finishing`,
+        label: `Push ${detected.branch ?? 'this branch'} to origin${pushDestination(detected)} before finishing`,
         default: false,
       });
     }
@@ -738,16 +752,21 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     // push failure must never block teardown. Uses the repo's bound credential.
     let pushed = false;
     let pushNote = '';
-    if (pushTo) {
-      // Not best effort: a put-back that fails fails the step, and its Retry finishes it.
-      if (detected.baseBranch) {
-        const target = await recordedBranch(workspace, detected.baseBranch);
-        if (reviewed) await assertGitPreviewBranch(workspace, reviewed, committed);
-        await warnStep(
-          ctx,
-          await putBackProjections({ ctx, worktree: workspace, branch: pushTo, target }),
-        );
-      }
+    // Not best effort: a put-back that fails fails the step, and its Retry finishes it.
+    if (pushTo && detected.baseBranch) {
+      const target = await recordedBranch(workspace, detected.baseBranch);
+      if (reviewed) await assertGitPreviewBranch(workspace, reviewed, committed);
+      await warnStep(
+        ctx,
+        await putBackProjections({ ctx, worktree: workspace, branch: pushTo, target }),
+      );
+    }
+    if (pushTo && !detected.originUrl) {
+      // A session parked before destination previews has no approved address.
+      const message = `The push was skipped because this session predates the destination check. ${PUSH_BY_HAND}`;
+      pushNote = ` (${message})`;
+      await warnStep(ctx, [message]);
+    } else if (pushTo) {
       try {
         const task = await ctx.db.query.tasks.findFirst({
           where: eq(schema.tasks.id, ctx.taskId),
@@ -767,6 +786,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           ctx.logger.warn({ taskId: ctx.taskId }, 'run-app-ready: branch changed before push');
         } else {
           await pushBranch({
+            approvedOrigin: await approvedOrigin(detected),
             cwd: workspace,
             branch: pushTo,
             setUpstream: true,
@@ -778,7 +798,13 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           pushed = true;
         }
       } catch (err) {
-        pushNote = ` (push failed: ${safeErrorMessage(err)})`;
+        if (err instanceof PushMismatchError) {
+          const message = `The push was skipped. ${RUN_APP_MISMATCH} ${PUSH_BY_HAND}`;
+          pushNote = ` (${message})`;
+          await warnStep(ctx, [message]);
+        } else {
+          pushNote = ` (push failed: ${safeErrorMessage(err)})`;
+        }
         ctx.logger.warn(
           { ...safeErrorDetails(err), taskId: ctx.taskId },
           'run-app-ready: push failed',

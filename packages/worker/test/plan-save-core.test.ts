@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, h, payload, setup } from './support/plan-mirror-failure.js';
+import * as gitPush from '../src/repo/git-push.js';
 import { saveCore } from '../src/queues/plan-mirror-queue.js';
 beforeEach(setup);
 afterEach(cleanup);
@@ -47,4 +48,37 @@ describe('the Save core seams', () => {
     expect(h.reconcile).not.toHaveBeenCalled();
     expect(h.record).toHaveBeenCalled();
   });
+});
+
+it.each([['https://example.test/a', 'https://example.test/b'], ['https://example.test/b']])(
+  'refuses a second or changed address before integrating (%s)',
+  async (...identities) => {
+    vi.spyOn(gitPush, 'getOriginIdentities').mockResolvedValueOnce({ identities, withheld: false });
+    const refusal = saveCore(payload, {
+      prepare: async () => ({ files: [], repoPath: '/repo' }),
+      commit: async () => ({ committed: true, commitSha: 'sha' }),
+      afterLanding: vi.fn(),
+    });
+    await expect(refusal).rejects.toThrow(
+      /commit was kept.*Change remote.*Repositories page.*Save & push again/i,
+    );
+    await expect(refusal).rejects.not.toThrow(/retry|\/repos/i);
+    expect(h.fetch).not.toHaveBeenCalled();
+  },
+);
+
+it('reports nothing pushed when the destination changed and Save made no commit', async () => {
+  const refusal = saveCore(
+    { ...payload, pushApproval: '0'.repeat(64) },
+    {
+      prepare: async () => ({ files: [], repoPath: '/repo' }),
+      commit: async () => ({ committed: false, commitSha: null }),
+      afterLanding: vi.fn(),
+    },
+  );
+  await expect(refusal).rejects.toThrow(
+    /nothing was pushed.*Change remote.*Repositories page.*Save & push again/i,
+  );
+  await expect(refusal).rejects.not.toThrow(/commit|retry|\/repos/i);
+  expect(h.fetch).not.toHaveBeenCalled();
 });

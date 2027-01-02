@@ -102,7 +102,17 @@ import {
 } from '../../../plan/merge-baseline.js';
 import { commitPlanSnapshotFiles } from '../../../plan/snapshot-git.js';
 import { taskSecretMaskPolicy } from '../../../queues/cli-exec/secret-mask.js';
-import { pushBranch, gitRun } from '../../../repo/git-push.js';
+import { pushOriginNote } from '../../push-preview.js';
+import {
+  approvedOrigin,
+  getOriginIdentities,
+  matchesOrigin,
+  PUSH_MISMATCH,
+  pushOriginSnapshot,
+  type PushOriginSnapshot,
+  pushBranch,
+  gitRun,
+} from '../../../repo/git-push.js';
 import { gitGaveNoAnswer } from '../../../repo/git-exec.js';
 import { mergeStateHeld } from '../../../repo/git-operation.js';
 import { checkoutHoldingTasks } from '../../../repo/refresh.js';
@@ -149,6 +159,7 @@ const PLAN_MERGE_DIR_NAME = 'plan-merge';
 const MAX_AGENT_PASSES = 4;
 
 interface PlanMergeDetect {
+  pushOrigin?: PushOriginSnapshot;
   repositoryId: string | null;
   branch: string;
   worktreePath: string;
@@ -423,6 +434,10 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // about a worktree that no longer has a merge in it.
     const createdAt = await preparePlanMergeWorktree(ctx.repoPath, { conversation: true });
     await claimPlanScratch(ctx.repoPath, ctx.taskId);
+    const repo = await ctx.db.query.repositories.findFirst({
+      where: eq(schema.repositories.id, repositoryId),
+      columns: { credentialsSecretId: true, remoteUrl: true },
+    });
     let open = await mergeIsOpen(worktreePath);
     let opened = false;
     let unrelated = false;
@@ -431,10 +446,6 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     if (!open) {
       try {
         identity = await resolveGitEnv(ctx.db, { userId: ctx.userId, repositoryId });
-        const repo = await ctx.db.query.repositories.findFirst({
-          where: eq(schema.repositories.id, repositoryId),
-          columns: { credentialsSecretId: true, remoteUrl: true },
-        });
         const access = {
           db: ctx.db,
           userId: ctx.userId,
@@ -532,6 +543,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     }
     const reviewPaths = open && priorRef ? await replacedResolutions(worktreePath, priorRef) : [];
     const found: PlanMergeDetect = {
+      pushOrigin: await pushOriginSnapshot(ctx.repoPath, repo?.remoteUrl),
       ...(reviewPaths.length ? { reviewPaths } : {}),
       ...(revisionNotice ? { revisionNotice } : {}),
       repositoryId,
@@ -670,6 +682,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           'The conflicts are resolved in a scratch worktree — your checkout has not moved. ' +
           'Confirm to bring the result in and push it, or describe a change for the agent.',
       fields: [
+        ...(stuck ? [] : pushOriginNote(detected.pushOrigin ?? {}, PUSH_MISMATCH, true)),
         {
           type: 'select',
           id: 'decision',
@@ -874,6 +887,9 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       return result;
     }
 
+    const approved = await approvedOrigin(d.pushOrigin);
+    if (!matchesOrigin(await getOriginIdentities(ctx.repoPath), approved))
+      throw new Error(PUSH_MISMATCH);
     const repositoryId = d.repositoryId;
     // Another task working in the checkout itself (no worktree of its own) has it moved under it.
     const fence = (conn: Parameters<typeof checkoutHoldingTasks>[0]) =>
@@ -987,6 +1003,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       throw new Error('could not read branch tip; the merge is saved locally, retry the push');
     }
     const { upstreamError } = await pushBranch({
+      approvedOrigin: approved,
       sha: pushedHead,
       cwd: ctx.repoPath,
       branch: d.branch,

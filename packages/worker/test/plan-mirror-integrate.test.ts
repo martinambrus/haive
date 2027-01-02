@@ -1,4 +1,4 @@
-import { fixtureBase, networkGitArgs } from './support/git-http.js';
+import { fixtureBase, networkGitArgs, httpOrigin } from './support/git-http.js';
 import { execFile, execFileSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -390,6 +390,7 @@ describe('first push to an absent origin branch', () => {
     expect(await readGit(local, ['rev-parse', 'HEAD'])).toBe(before);
     if (tracking) expect(await readGit(local, ['rev-parse', 'origin/main'])).toBe(tracking);
     await pushBranch({
+      approvedOrigin: httpOrigin(remote),
       cwd: local,
       branch: 'main',
       sha: before,
@@ -459,6 +460,7 @@ describe('a failed fetch is not proof of an absent remote branch', () => {
     const sha = await readGit(local, ['rev-parse', 'HEAD']);
     await expect(
       pushBranch({
+        approvedOrigin: httpOrigin(remote),
         cwd: local,
         branch: 'main',
         sha,

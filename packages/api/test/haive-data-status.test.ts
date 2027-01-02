@@ -186,6 +186,13 @@ describe('GET /repositories/:id/haive-data', () => {
   it('reads a clean committed record: every file unchanged and nothing held', async () => {
     expect(await status()).toEqual({
       checkout: 'ready',
+      pushPreview: {
+        fetch: ['https://example.test/repo.git'],
+        push: ['https://example.test/repo.git'],
+        approval: expect.stringMatching(/^[0-9a-f]{64}$/),
+        pushDiffers: false,
+        mismatch: false,
+      },
       branch: 'main',
       files: COMMITTED.map(unchanged),
       record: {
@@ -257,6 +264,7 @@ describe('GET /repositories/:id/haive-data', () => {
 
   it('selects named columns only, so no repository column reaches the answer', async () => {
     fake.patch(schema.repositories, REPO, {
+      remoteUrl: 'https://user:hunter2@example.test/repo.git',
       onboardingTooling: { ragConnection: 'postgres://app:hunter2@db/app' },
     });
     const selects: unknown[] = [];
@@ -276,6 +284,7 @@ describe('GET /repositories/:id/haive-data', () => {
       'checkout',
       'files',
       'holds',
+      'pushPreview',
       'record',
       'snapshot',
     ]);

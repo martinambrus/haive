@@ -375,7 +375,12 @@ it.each(['put-back', 'push'] as const)(
     const detected = await runAppReadyStep.detect!(ctx);
     await finish(ctx, detected);
     const head = await git(repo, ['rev-parse', 'HEAD']);
-    Object.assign(detected, { hasOrigin: true, branch: 'main', baseBranch: 'base' });
+    Object.assign(detected, {
+      hasOrigin: true,
+      originUrl: 'https://example.test/repo',
+      branch: 'main',
+      baseBranch: 'base',
+    });
     const putBack = vi.spyOn(branchRevert, 'putBackProjections').mockResolvedValue([]);
     const push = vi.spyOn(gitPush, 'pushBranch').mockResolvedValue({
       pushed: true,

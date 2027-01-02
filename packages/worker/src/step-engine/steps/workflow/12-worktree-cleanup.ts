@@ -22,7 +22,7 @@ import {
 } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { prOriginBinding, readGitBinding } from '../../../repo/git-binding.js';
-import { redactGitUrl } from '@haive/shared/schemas';
+import { pushOriginNote, pushDestination } from '../../push-preview.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import {
   detachedCommit,
@@ -37,8 +37,8 @@ import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.
 import { gitRun } from '../../../repo/git-exec.js';
 import {
   OriginUrlError,
-  originSnapshot,
-  type OriginSnapshot,
+  pushOriginSnapshot,
+  type PushOriginSnapshot,
   pushBranch,
   savedTaskRemote,
   taskRemoteUrl,
@@ -74,7 +74,7 @@ type CleanupAction = 'merge_remove' | 'remove_only' | 'keep' | 'create_pr';
 
 const MAX_LISTED_UNCOMMITTED = 20;
 
-interface WorktreeCleanupDetect extends OriginSnapshot {
+interface WorktreeCleanupDetect extends PushOriginSnapshot {
   mode: 'no-git' | 'inplace' | 'worktree' | 'unknown';
   worktreePath: string | null;
   worktreeRemoved?: boolean;
@@ -416,7 +416,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     let landing: WorktreeCleanupDetect['landing'];
     let resumeSquashOn: string | undefined;
     let hasOrigin = false;
-    let origin: OriginSnapshot = { originUrl: null };
+    let origin: PushOriginSnapshot = { originUrl: null };
     let originError: string | null = null;
     let boundCredentialId: string | null = null;
     let credentials: WorktreeCleanupDetect['credentials'] = [];
@@ -497,7 +497,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         });
       }
       try {
-        origin = await originSnapshot(ctx.repoPath, await savedTaskRemote(ctx));
+        origin = await pushOriginSnapshot(ctx.repoPath, await savedTaskRemote(ctx));
         hasOrigin = origin.originUrl !== null;
       } catch (err) {
         if (!(err instanceof OriginUrlError)) throw err;
@@ -586,6 +586,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const offerPr = detected.prWorkflowAvailable && !worktreeRemoved;
     const branch = detected.branchName ?? 'this branch';
     const fields: FormField[] = [];
+    if (detected.hasOrigin) fields.push(...pushOriginNote(detected));
     if (detected.originError)
       fields.push({
         type: 'note',
@@ -667,7 +668,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     if (offerPr) {
       actionOptions.push({
         value: 'create_pr',
-        label: `Open a pull request from ${branch} into ${base} (keep the worktree until it merges)`,
+        label: `Push ${branch} to origin${pushDestination(detected, code)} and open a pull request into ${base} (keep the worktree until it merges)`,
       });
     }
     actionOptions.push(
@@ -835,7 +836,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         {
           type: 'checkbox',
           id: 'pushBase',
-          label: `Push ${base} to origin (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'})${landing ? '' : ' after merging'}`,
+          label: `Push ${base} to origin${pushDestination(detected)}${landing ? '' : ' after merging'}`,
           default: false,
           visibleWhen: { field: 'action', equals: 'merge_remove' },
         },
@@ -1431,6 +1432,7 @@ async function openPullRequestForCleanup(
     // fix loops after that push can add commits. Host-side; git works here (the sandbox
     // git ban is cli-exec only).
     await pushBranch({
+      approvedOrigin: remoteUrl,
       cwd: ctx.repoPath,
       branch: d.branchName,
       setUpstream: true,

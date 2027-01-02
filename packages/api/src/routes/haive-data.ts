@@ -23,6 +23,7 @@ async function requireOwnedRepo(c: {
   const [repo] = await getDb()
     .select({
       id: schema.repositories.id,
+      remoteUrl: schema.repositories.remoteUrl,
       storagePath: schema.repositories.storagePath,
       localPath: schema.repositories.localPath,
       rootClaimedAt: schema.repositories.rootClaimedAt,
@@ -59,6 +60,7 @@ haiveDataRoutes.post('/:id/haive-data/save', async (c) => {
         repositoryId: repo.id,
         userId: c.get('userId'),
         push: body.push,
+        ...(body.pushApproval ? { pushApproval: body.pushApproval } : {}),
         ...(body.commitMessage ? { commitMessage: body.commitMessage } : {}),
       }),
     );

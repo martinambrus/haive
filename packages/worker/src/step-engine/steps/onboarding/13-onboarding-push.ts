@@ -10,6 +10,11 @@ import {
   buildCredentialHelper,
   taskRemoteUrl,
   OriginUrlError,
+  approvedOrigin,
+  matchesOrigin,
+  getOriginIdentities,
+  onboardingPushMismatch,
+  type OriginSnapshot,
   getOriginUrl,
   savedTaskRemote,
   gitRun,
@@ -29,6 +34,7 @@ import { loadPreviousStepOutput } from './_helpers.js';
 
 /** The subset of 12-post-onboarding's output this step consumes. */
 interface PostOnboardingPushHandoff {
+  approval?: OriginSnapshot;
   pushRequested?: boolean;
   pushCredentialId?: string | null;
   pushSetUpstream?: boolean;
@@ -40,6 +46,8 @@ interface OnboardingPushDetect {
   currentBranch: string | null;
   hasOrigin: boolean;
   originUrl: string | null;
+  /** Step 13 is headless. Only the step 12 form can authorize the final push. */
+  approval?: OriginSnapshot;
   originError?: string | null;
   /** Step 12's committed push request; absent in older detection snapshots. */
   pushRequested?: boolean;
@@ -120,7 +128,10 @@ async function countCommits(repoPath: string, range: string): Promise<number> {
 
 async function loadHandoff(ctx: StepContext): Promise<PostOnboardingPushHandoff> {
   const prev = await loadPreviousStepOutput(ctx.db, ctx.taskId, '12-post-onboarding');
-  return (prev?.output ?? {}) as PostOnboardingPushHandoff;
+  return {
+    ...(prev?.output as PostOnboardingPushHandoff),
+    approval: prev?.detect as OriginSnapshot | undefined,
+  };
 }
 
 export const onboardingPushStep: StepDefinition<OnboardingPushDetect, OnboardingPushApply> = {
@@ -169,7 +180,15 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
     const base = currentBranch && currentBranch !== 'HEAD' ? currentBranch : null;
     let originUrl: string | null;
     try {
-      originUrl = await getOriginUrl(ctx.repoPath, { saved: await savedTaskRemote(ctx) });
+      if (handoff.pushRequested) {
+        const live = await getOriginIdentities(ctx.repoPath);
+        if (!live) return { ...empty, currentBranch };
+        if (!matchesOrigin(live, await approvedOrigin(handoff.approval)))
+          return { ...empty, currentBranch, originError: onboardingPushMismatch(base) };
+        originUrl = handoff.approval!.originUrl;
+      } else {
+        originUrl = await getOriginUrl(ctx.repoPath, { saved: await savedTaskRemote(ctx) });
+      }
     } catch (err) {
       if (!(err instanceof OriginUrlError)) throw err;
       return { ...empty, currentBranch, originError: err.message };
@@ -212,6 +231,7 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
       currentBranch,
       hasOrigin: true,
       originUrl,
+      approval: handoff.approval && { originUrl, originBinding: handoff.approval.originBinding },
       fetchOk: fetch.ok,
       fetchError: fetch.error,
       behindBy,
