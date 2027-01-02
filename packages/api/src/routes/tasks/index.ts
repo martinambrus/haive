@@ -2108,10 +2108,13 @@ taskRoutes.post('/:id/steer-active-cli', async (c) => {
   // Deliver to the worker forwarder (it writes the NDJSON user-message to stdin).
   // The channel payload is JSON {id,text}; the forwarder writes only the text and
   // uses the id to report consumption back to the viewer.
-  await getRedis().publish(
+  const subscribers = await getRedis().publish(
     `${STEER_IN_CHANNEL_PREFIX}${active.id}`,
     JSON.stringify({ id: steerId, text }),
   );
+  if (subscribers === 0) {
+    throw new HttpError(409, 'This CLI run is not accepting steers');
+  }
   // Persist as a mineable friction signal (the learning step grounds in these).
   await appendTaskEvent(db, id, active.taskStepId, 'steering.nudge', {
     text,

@@ -101,3 +101,11 @@ it('keeps queued runs live for task detail but selects the latest started steer 
     invocationId: '00000000-0000-4000-8000-000000000004',
   });
 });
+
+it.each([true, false])('rejects a steer with no subscriber (explicit=%s)', async (explicit) => {
+  const fake = setup(cases[2]!);
+  h.publish.mockResolvedValue(0);
+  expect.soft((await steer(explicit)).status).toBe(409);
+  expect(h.publish).toHaveBeenCalledTimes(1);
+  expect(fake.rows(schema.taskEvents)).toHaveLength(0);
+});
