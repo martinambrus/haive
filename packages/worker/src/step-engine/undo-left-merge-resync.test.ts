@@ -65,7 +65,7 @@ vi.mock('../project-state/set-aside.js', () => ({
 }));
 
 const payload = {
-  dir: '/repo',
+  dir: '/repo/.haive/worktrees/main--base',
   repoPath: '/repo',
   landedOn: 'main',
   landedAt: '2026-11-11T00:00:00Z',
@@ -84,8 +84,9 @@ const run = () =>
     baseShaAfter: payload.baseShaAfter,
   });
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   h.holder = false;
+  h.holders.mockResolvedValue([payload.dir]);
   h.sync.mockResolvedValue(true);
   h.git.mockResolvedValue({ code: 0, stdout: 'refs/heads/main\n' });
   h.revParse.mockResolvedValue(payload.baseShaBefore);
@@ -114,10 +115,11 @@ beforeEach(() => {
     insert: () => ({ values: h.insert }),
   } as unknown as Database;
 });
-it('hands back a settled checkout before re-sync without git writes and completes once on redelivery', async () => {
+it('hands back the settled base worktree before re-sync without git writes and completes once on redelivery', async () => {
   await run();
   await run();
   expect(h.sync).toHaveBeenCalledTimes(1);
+  expect(h.holders).toHaveBeenCalledExactlyOnceWith(payload.repoPath, 'refs/heads/main');
   expect(h.git.mock.calls).toEqual([[payload.dir, ['symbolic-ref', '-q', 'HEAD']]]);
   expect(h.revParse).toHaveBeenCalledExactlyOnceWith(payload.dir, 'HEAD');
   // Strict: a chown that fails must throw, so the completion is not recorded over root-owned files.
@@ -126,6 +128,32 @@ it('hands back a settled checkout before re-sync without git writes and complete
   expect(events.filter((e) => e.eventType === 'merge.left_committed_resynced')).toHaveLength(1);
   expect(leftCommittedMerges(events)[0]?.resyncOwed).toBe(false);
 });
+it('re-syncs without handing back a checkout when nothing holds the branch', async () => {
+  h.holders.mockResolvedValue([]);
+  await run();
+  expect(h.git).not.toHaveBeenCalled();
+  expect(h.handBack).not.toHaveBeenCalled();
+  expect(h.sync).toHaveBeenCalledTimes(1);
+  expect(leftCommittedMerges(events)[0]?.resyncOwed).toBe(false);
+});
+it.each(['unreadable', 'multiple', 'unexpected', 'branch read failed'])(
+  'keeps recovery owed when the settled checkout cannot be verified (%s)',
+  async (kind) => {
+    if (kind === 'unreadable') h.holders.mockRejectedValueOnce(new Error('listing failed'));
+    else if (kind === 'multiple') h.holders.mockResolvedValueOnce([payload.repoPath, payload.dir]);
+    else if (kind === 'unexpected') h.holders.mockResolvedValueOnce(['/repo/other']);
+    else h.git.mockResolvedValueOnce({ code: 128, stdout: '' });
+    await expect(run()).rejects.toThrow(/pending/);
+    expect(h.handBack).not.toHaveBeenCalled();
+    expect(h.sync).not.toHaveBeenCalled();
+    expect(h.insert).not.toHaveBeenCalled();
+    expect(h.release).toHaveBeenCalledTimes(1);
+    expect(leftCommittedMerges(events)[0]?.resyncOwed).toBe(true);
+    await run();
+    expect(h.handBack).toHaveBeenCalledExactlyOnceWith(payload.dir, payload.baseShaAfter, true);
+    expect(leftCommittedMerges(events)[0]?.resyncOwed).toBe(false);
+  },
+);
 it("re-syncs the plan under the Undo's own edit claim, which would otherwise refuse it as a foreign owner", async () => {
   let access: ReturnType<typeof planCheckoutAccess> | undefined;
   h.sync.mockImplementationOnce(async () => {
@@ -153,11 +181,12 @@ it('retries a failed hand-back before re-sync and keeps recovery owed meanwhile'
 it.each(['switched', 'detached', 'moved'])(
   're-syncs projections without handing back an unrelated %s checkout',
   async (kind) => {
+    h.holders.mockResolvedValue([payload.repoPath]);
     if (kind === 'switched') h.git.mockResolvedValue({ code: 0, stdout: 'refs/heads/other' });
     else if (kind === 'detached') h.git.mockResolvedValue({ code: 1, stdout: '' });
     else h.revParse.mockResolvedValue('c'.repeat(40));
     await run();
-    expect(h.git).toHaveBeenCalledExactlyOnceWith(payload.dir, ['symbolic-ref', '-q', 'HEAD']);
+    expect(h.git).toHaveBeenCalledExactlyOnceWith(payload.repoPath, ['symbolic-ref', '-q', 'HEAD']);
     expect(h.handBack).not.toHaveBeenCalled();
     expect(h.sync).toHaveBeenCalledTimes(1);
     expect(leftCommittedMerges(events)[0]?.resyncOwed).toBe(false);

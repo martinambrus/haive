@@ -1212,6 +1212,26 @@ describe('explicit undo of a cancel-left committed merge', () => {
       expect(f.settled()).toHaveLength(1);
     },
   );
+  it('retries hand-back at the root when the recorded base worktree is gone', async () => {
+    const f = await fixture(true);
+    f.payload.dir = worktreeDirPaths(f.dir, '', `${worktreeDirName('main')}--base`).worktreePath;
+    f.job.dir = f.payload.dir;
+    const handBack = vi
+      .spyOn(gitMerge, 'handBackAfterMove')
+      .mockRejectedValueOnce(new Error('hand-back interrupted'))
+      .mockResolvedValue(undefined);
+    await expect(f.run()).rejects.toThrow('hand-back interrupted');
+    expect(await git(f.dir, 'rev-parse', 'HEAD')).toBe(f.before);
+    expect(handBack).toHaveBeenCalledExactlyOnceWith(f.dir, f.after, true);
+    expect(leftCommittedMerges(f.events)[0]?.resyncOwed).toBe(true);
+    handBack.mockClear();
+
+    await f.run();
+    expect(handBack).toHaveBeenCalledExactlyOnceWith(f.dir, f.after, true);
+    expect(handBack.mock.invocationCallOrder[0]).toBeLessThan(h.sync.mock.invocationCallOrder[0]!);
+    expect(f.settled()).toHaveLength(1);
+    expect(leftCommittedMerges(f.events)[0]?.resyncOwed).toBe(false);
+  });
   it('retries projection recovery without resetting or settling again', async () => {
     const f = await fixture();
     h.synced = false;
