@@ -78,7 +78,7 @@ export async function resolveProviderSecrets(
     throw new Error('Muse Code endpoint/config overrides are not verified');
   const resolved = providerCredentialEnv(
     provider ?? {},
-    await storedSecrets(db, providerId, provider?.authMode),
+    await storedSecrets(db, providerId, provider?.authMode, provider?.name),
   );
   // A row an older release saved holds its login in plain env until the committed secret move.
   const plain = provider?.envVars?.[LOGIN_TOKEN];
@@ -166,11 +166,19 @@ async function storedSecrets(
   db: Database,
   providerId: string,
   authMode: string | undefined,
+  providerName?: CliProviderName,
 ): Promise<Record<string, string>> {
   const rows = await db.query.cliProviderSecrets.findMany({
     where: eq(schema.cliProviderSecrets.providerId, providerId),
   });
   if (rows.length === 0) return {};
+  // The API refuses an endpoint-named secret, but one saved before that rule would be merged over
+  // the native row's env unseen: refuse by name, before anything is decrypted.
+  if (
+    providerName === 'muse-code' &&
+    rows.some((row) => isEndpointEnvName(row.secretName, providerName))
+  )
+    throw new Error('Muse Code endpoint/config overrides are not verified');
   const apiKeyMode = authMode === 'api_key';
   const masterKek = await secretsService.getMasterKek();
   const resolved: Record<string, string> = {};

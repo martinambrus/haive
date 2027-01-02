@@ -125,6 +125,26 @@ it('drops a native key from a different selected provider secret store', async (
   } as unknown as Database;
   expect(await resolveProviderSecrets(db, provider.id)).toEqual({});
 });
+it.each(['META_BASE_URL', 'MUSE_API_ENDPOINT', 'ANTHROPIC_BASE_URL'])(
+  'refuses a native row holding a stored %s secret before decrypting anything',
+  async (name) => {
+    const provider = row();
+    const db = {
+      query: {
+        cliProviders: { findFirst: async () => provider },
+        cliProviderSecrets: {
+          findMany: async () => [
+            { secretName: 'META_API_KEY', encryptedValue: 'not-decryptable', encryptedDek: 'x' },
+            { secretName: name, encryptedValue: 'not-decryptable', encryptedDek: 'x' },
+          ],
+        },
+      },
+    } as unknown as Database;
+    await expect(resolveProviderSecrets(db, provider.id)).rejects.toThrow(
+      'Muse Code endpoint/config overrides are not verified',
+    );
+  },
+);
 it('keeps native default destinations symbolic until model endpoint evidence exists', () => {
   expect(providerKeyDestinations('muse-code', {})).toEqual(['default']);
 });
