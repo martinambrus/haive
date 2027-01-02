@@ -182,3 +182,10 @@ it('keeps seven characters and redacts eight', async () => {
   await writeFile(file, `SHORT=${seven}\nLONG=${eight}\n`);
   expect(await redactInstallValues(dir, `${seven} ${eight}`)).toBe(`${seven} [redacted]`);
 });
+
+it('redacts a value a one-shot echoes escaped inside a JSON log line', async () => {
+  const value = `${randomBytes(4).toString('hex')}"\\${randomBytes(4).toString('hex')}`;
+  await writeFile(file, `SECRET='${value}'\n`);
+  const line = JSON.stringify({ level: 50, msg: `bad ${value}` });
+  expect(await redactInstallValues(dir, line)).toBe('{"level":50,"msg":"bad [redacted]"}');
+});

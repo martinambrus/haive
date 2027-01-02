@@ -102,7 +102,13 @@ export async function redactInstallValues(
   // A shorter value can be a prefix of a longer one. Strip controls on both sides
   // before matching so a colour change inside a value cannot defeat redaction.
   text = diagnosticText(text);
-  for (const value of [...sensitive].map(diagnosticText).sort((a, b) => b.length - a.length))
+  const forms = new Set<string>();
+  for (const value of sensitive) {
+    forms.add(diagnosticText(value));
+    // A one-shot that logs JSON escapes quotes, backslashes and controls inside the value.
+    forms.add(diagnosticText(JSON.stringify(value).slice(1, -1)));
+  }
+  for (const value of [...forms].sort((a, b) => b.length - a.length))
     if (value) text = text.replaceAll(value, '[redacted]');
   return text;
 }
