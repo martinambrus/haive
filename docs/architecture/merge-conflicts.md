@@ -86,6 +86,8 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   A Retry takes the claim again at every phase but `done`.
   When a Retry of 00a chooses Skip or another base, apply checks the claimed checkout against the
   saved merge, aborts its own open conflict before releasing the claim and keeps the claim on failure.
+  Skip counts only when the form offered it. If the fetch or comparison failed and the base
+  stayed the same, apply fails with the merge, its resolution and the claim intact for Retry.
   Every host-side write to the dir in `merge-resolver.ts` runs in `withMergeDirSection` except the
   network-bound ones (the pre-push fetch and the push, below) and the re-sync of Haive's own files
   that precedes the push: one transaction that holds the lock, reads the claim FOR UPDATE and requires

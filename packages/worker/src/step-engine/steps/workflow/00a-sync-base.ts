@@ -20,7 +20,7 @@ import { resyncHaiveProjections } from '../../../project-state/set-aside.js';
 // step fetches, so without this the branch starts stale and the cleanup push is
 // non-ff-rejected. Fast-forward when possible; an LLM-assisted merge (reusing
 // resolveMergePhase) only on real divergence. Fetch failures warn-and-continue with
-// the stale base — a flaky connection must never block a task.
+// the stale base unless a previous merge still needs a decision.
 
 interface SyncBaseDetect {
   hasGit: boolean;
@@ -72,9 +72,15 @@ function effectiveBase(values: FormValues, detected: string): string {
   return values.base?.trim() || detected;
 }
 
-function selectedMerge(values: FormValues, detected: { baseBranch?: string | null }) {
+function offersMerge(detected: SyncBaseDetect) {
+  return detected.fetchOk && detected.diverged;
+}
+
+function selectedMerge(values: FormValues, detected: Partial<SyncBaseDetect>) {
   return (
     values.syncAction === 'merge' &&
+    detected.fetchOk !== false &&
+    detected.diverged !== false &&
     !!detected.baseBranch &&
     effectiveBase(values, detected.baseBranch) === detected.baseBranch
   );
@@ -333,7 +339,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
 
     // Divergence is the only real decision: merge origin in (AI-assisted) or skip.
     // The choice applies only while the person keeps the branch we compared.
-    if (detected.fetchOk && detected.diverged) {
+    if (offersMerge(detected)) {
       fields.push({
         type: 'radio',
         id: 'syncAction',
@@ -417,9 +423,9 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
     }
 
     const repositoryId = await taskRepositoryId(ctx);
-    const aborted = repositoryId
-      ? await releaseBaseMerge(ctx, repositoryId, selectedMerge(values, d))
-      : null;
+    // A pre-answer can carry a stale Skip even when this form offered no choice.
+    const declined = base !== d.baseBranch || (offersMerge(d) && values.syncAction === 'skip');
+    const aborted = repositoryId ? await releaseBaseMerge(ctx, repositoryId, declined) : null;
     const result = await syncChosenBase(ctx, d, values, base, repositoryId);
     if (aborted) result.reason = result.reason ? `${aborted} ${result.reason}` : aborted;
     return result;

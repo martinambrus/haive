@@ -19,15 +19,13 @@ import type { StepContext } from './step-definition.js';
 import { appendStepWarning, updateOwnedStep } from './step-ownership.js';
 
 /** Retry keeps the resolver's state and claim even when the new form declines the merge. */
-export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, selected: boolean) {
+export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, declined: boolean) {
   const { db, repoPath: mergeDir, taskId, taskStepId: stepId, epoch } = ctx;
   const owner = { mergeDir, stepId, taskId, epoch };
-  const row = selected
-    ? null
-    : await db.query.taskSteps.findFirst({
-        where: eq(schema.taskSteps.id, stepId),
-        columns: { mergeResolveState: true },
-      });
+  const row = await db.query.taskSteps.findFirst({
+    where: eq(schema.taskSteps.id, stepId),
+    columns: { mergeResolveState: true },
+  });
   const state = row?.mergeResolveState;
   if (
     !state ||
@@ -50,7 +48,7 @@ export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, s
   const merge = `merge of ${featureBranch} into ${baseBranch}`;
   const failure = `Haive could not abort the open ${merge}. Check it in the repository terminal and retry this step.`;
   if (state.mergeDir !== mergeDir) throw new Error(failure);
-  const policy = fixBaseline ? await taskSecretMaskPolicy(db, taskId) : null;
+  const policy = declined && fixBaseline ? await taskSecretMaskPolicy(db, taskId) : null;
   let markReported: (() => Promise<void>) | undefined;
   const result = await withMergeDirSection(db, owner, async (tx) => {
     await lockRepositoryTasksKey(tx, repositoryId);
@@ -67,6 +65,10 @@ export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, s
       (state.baseShaBefore && (await revParse(mergeDir, 'HEAD')) !== state.baseShaBefore)
     )
       throw new Error(failure);
+    if (!declined)
+      throw new Error(
+        `The ${merge} is still open. Once the fetch works, Retry offers to finish it, or you can end it in the repository terminal.`,
+      );
     if (await baseCheckoutHolders(tx, ctx, repositoryId))
       throw new Error(
         `Another task is working in this checkout. Retry once it finishes to abort the ${merge}.`,

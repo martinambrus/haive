@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { writeFileNoFollow } from '@haive/shared/fs-safe';
+import { readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { gitRun } from '../src/repo/git-exec.js';
 import { captureFixBaseline } from '../src/step-engine/git-merge.js';
@@ -55,7 +55,7 @@ const conflict = gitTemplate(async (root) => {
   return { incomingSha, baseShaBefore: await git(local, 'rev-parse', 'HEAD') };
 });
 
-async function retry() {
+async function retry(failure?: 'fetch' | 'rev-list') {
   const { dir, data } = await conflict.copy();
   const local = path.join(dir, 'local');
   await git(local, 'remote', 'add', 'origin', path.join(dir, 'origin.git'));
@@ -86,16 +86,17 @@ async function retry() {
       }),
     }),
   });
-  const detected = await syncBaseStep.detect!(ctx);
-  expect(detected.diverged).toBe(true);
-  const apply = (base: string, syncAction: string) =>
+  const shim = failure && (await failGit([failure]));
+  const detected = await syncBaseStep.detect!(ctx).finally(() => shim?.restore());
+  expect(detected.diverged).toBe(!failure);
+  const apply = (base: string, syncAction?: string) =>
     syncBaseStep.apply(ctx, {
       detected,
-      formValues: { base, syncAction },
+      formValues: syncAction ? { base, syncAction } : { base },
       iteration: 0,
       previousIterations: [],
     });
-  return { local, apply, row, saved, events };
+  return { local, apply, row, saved, events, ctx, detected };
 }
 
 it.each([
@@ -158,3 +159,32 @@ it('refuses to abort a different merge on Retry', async () => {
   expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(open);
   expect(claimFake.claims.get(local)?.stepId).toBe('step1');
 });
+
+it.each([
+  ['fetch', undefined],
+  ['fetch', 'skip'],
+  ['fetch', 'merge'],
+  ['rev-list', undefined],
+  [undefined, undefined],
+] as const)(
+  'keeps the merge without an explicit decline (failed %s, action %s)',
+  async (failure, action) => {
+    const { local, ctx, detected, apply, saved, row } = await retry(failure);
+    if (failure === 'fetch') expect(detected.fetchOk).toBe(false);
+    if (failure === 'rev-list') expect(detected.compareError).toBeTruthy();
+    const form = await syncBaseStep.form!(ctx, detected);
+    expect(form.fields.some((field) => field.id === 'syncAction')).toBe(!failure);
+    if (action === 'merge')
+      expect(syncBaseStep.mergeResolve!.selectedMerge({ syncAction: action }, detected)).toBe(
+        false,
+      );
+    await writeFileNoFollow(local, 'file', 'resolved by hand');
+    await expect(apply('main', action)).rejects.toThrow(
+      /merge of origin\/main into main.*open.*Retry.*finish.*repository terminal/i,
+    );
+    expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(saved.incomingSha);
+    expect((await readFileNoFollow(local, 'file'))?.data.toString()).toBe('resolved by hand');
+    expect(row.mergeResolveState).toEqual(saved);
+    expect(claimFake.claims.get(local)?.stepId).toBe(ctx.taskStepId);
+  },
+);
