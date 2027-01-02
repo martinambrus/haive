@@ -128,6 +128,7 @@ export interface StatsNormalizedTokens {
 }
 
 export interface StatsProviderUsage {
+  authMode?: string | null;
   provider: string;
   costBasis: string;
   invocations: number;

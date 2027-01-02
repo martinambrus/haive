@@ -654,6 +654,7 @@ type Tab =
 
 // Mirrors @haive/api TaskProviderUsage (kept local per the barrel-avoidance rule).
 interface TaskProviderUsage {
+  authMode?: string | null;
   provider: string;
   /** 'metered' | 'subscription' | 'local' | 'estimate' — costUsd is real only for metered. */
   costBasis: string;
@@ -3963,7 +3964,7 @@ function TaskTotalTime({
                 p.costUsd > 0 || p.costSource === 'computed' || p.costSource === 'manual';
               return (
                 <div
-                  key={`${p.provider}-${p.costBasis}`}
+                  key={JSON.stringify([p.provider, p.authMode])}
                   className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs"
                   title={`${p.invocations} invocation(s) — input ${p.inputTokens.toLocaleString()} / output ${fullTokens(p.outputTokens, p.outputUnknownRuns)} / cache ${cache.toLocaleString()}`}
                 >

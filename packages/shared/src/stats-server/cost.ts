@@ -1,5 +1,6 @@
 import { and, desc, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
+import { tokenProviderSql } from './token-provider.js';
 import { NO_PROVIDER_LABEL } from '../constants/index.js';
 import { outputTokensSumSql, outputUnknownRunsSql, tokenSumSql } from './output-tokens.js';
 import { COST_METERED_PROVIDERS, resolveCostBasis } from '../cli-providers/catalog.js';
@@ -106,8 +107,9 @@ export function notionalCostRowSql() {
 export const UNKNOWN_TIER_COST_LIMIT = 50;
 
 export interface TaskProviderUsage {
-  /** The CLI name or NO_PROVIDER_LABEL when the invocation has no provider link. */
+  /** The linked or structurally recovered CLI name; NO_PROVIDER_LABEL otherwise. */
   provider: string;
+  authMode?: AuthMode | null;
   /** CliProviderMetadata.costBasis is 'metered', 'subscription', 'local' or 'estimate'.
    *  It is 'unknown' without a provider link. */
   costBasis: string;
@@ -261,7 +263,7 @@ export async function providerBreakdownWhere(
     db
       .select({
         id: schema.cliInvocations.id,
-        rank: sql<number>`row_number() over (partition by ${schema.cliProviders.name}, ${schema.cliProviders.authMode} order by ${schema.cliInvocations.id})`.as(
+        rank: sql<number>`row_number() over (partition by ${tokenProviderSql()}, ${schema.cliProviders.authMode} order by ${schema.cliInvocations.id})`.as(
           'rank',
         ),
       })
@@ -276,7 +278,7 @@ export async function providerBreakdownWhere(
   const rows = await db
     .with(inventory)
     .select({
-      provider: schema.cliProviders.name,
+      provider: tokenProviderSql(),
       authMode: schema.cliProviders.authMode,
       invocations: sql<number>`count(*)::int`,
       inputTokens: tokenSumSql(tu, 'inputTokens'),
@@ -316,7 +318,7 @@ export async function providerBreakdownWhere(
     .leftJoin(schema.cliProviders, eq(schema.cliProviders.id, schema.cliInvocations.cliProviderId))
     .leftJoin(inventory, eq(inventory.id, schema.cliInvocations.id))
     .where(scoped)
-    .groupBy(schema.cliProviders.name, schema.cliProviders.authMode);
+    .groupBy(tokenProviderSql(), schema.cliProviders.authMode);
 
   return buildProviderBreakdown(rows, includeUnknownTiers);
 }
@@ -333,18 +335,19 @@ export function buildProviderBreakdown(
 ): TaskProviderUsage[] {
   const out: TaskProviderUsage[] = [];
   for (const row of rows) {
-    // SQL groups deleted providers with summaries that failed before dispatch.
-    // Retained snapshots still establish spend even though the catalog identity is gone.
+    // A protocol identity can recover the CLI, but never its deleted auth mode.
+    // Retained snapshots still establish spend independently of that missing mode.
     const basis =
-      row.provider === null
+      row.provider === null || row.authMode === null
         ? 'unknown'
-        : resolveCostBasis(row.provider, row.authMode ?? 'subscription');
+        : resolveCostBasis(row.provider, row.authMode);
     const inputTokens = Number(row.inputTokens) || 0;
     const outputTokens = row.outputTokens === null ? null : Number(row.outputTokens);
     const invocations = Number(row.invocations) || 0;
     if (inputTokens === 0 && (outputTokens ?? 0) === 0 && invocations === 0) continue;
     out.push({
       provider: row.provider ?? NO_PROVIDER_LABEL,
+      authMode: row.authMode,
       costBasis: basis,
       invocations,
       inputTokens,

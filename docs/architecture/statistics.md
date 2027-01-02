@@ -133,11 +133,18 @@ to the response and NOT folded into `TaskProviderUsage`, which the task detail p
 which has no business carrying a statistics concern. Doing it in the browser was never an option:
 `inputIncludesCache` lives in `@haive/shared`, which web must not import.
 
-Deleting a provider clears `cli_provider_id`. Invocations retain their cost decisions but
-no reliable provider name or auth mode. The task card and Money label the null group
+Deleting a provider clears `cli_provider_id`. Invocations retain their cost decisions and
+model identity, but no auth mode. The budget
+and all three statistics rollups (`/summary`, `/timeline`, `/steps`) recover the CLI
+from Antigravity’s retained `rawLabels` (including an empty array), or the structural identity source
+(`antigravity-log`, `gemini-stats`, or `codex-app-server`), never model names or display labels.
+Those runs use the same token normalization as a linked provider; the cost basis stays unknown.
+Provider rows carry the nullable auth mode and both UI lists key on the name/auth tuple.
+The task card and Money label the remaining null group
 **No provider (deleted or never dispatched)** with an unknown cost basis. Both billed and notional snapshots still
 count. For tokens, `/summary`, `/timeline` and `/steps` use the shared unknown-provider
-fallback (exclusive input), which can overcount cached input from a deleted inclusive reporter.
+fallback (exclusive input) for unidentified rows, which can overcount cached input from a
+deleted inclusive reporter. The task budget retains an unidentified run's stored total and marks it partial.
 
 Every bar in that card — the window total included — shares one left edge and one
 `tokenSegments` definition. Each is normalised to its OWN total, so the card compares
@@ -572,7 +579,9 @@ its submit (or, for a merge clarification, its `step.clarified` answer) over the
 and event id. The round cap and oscillation gates open waits with `fix_loop.escalated` and
 `fix_loop.oscillation_detected` respectively. The worker writes `step.loop_back` and the
 escalation in one transaction, so the reset leaves that step's escalation open when their
-timestamps match exactly, whichever event id sorts first. A task pause and
+timestamps match exactly, whichever event id sorts first. A refused fix-round CLI choice
+reopens the gate with `step.waiting_form` in the same transaction as the fresh park, so
+its next submit measures the new wait; an event failure rolls back the park. A task pause and
 resume leave the same form open, so the interval counts once through submission.
 The event projection preserves PostgreSQL microseconds: converting to `Date`
 first could reverse an auto-submit within one millisecond when ids break the tie. Retry,

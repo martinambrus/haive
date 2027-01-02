@@ -850,11 +850,16 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   </p>
                   {summary.spend.byProvider.map((p) => (
                     <div
-                      key={p.provider}
+                      key={JSON.stringify([p.provider, p.authMode])}
                       className="grid grid-cols-[7rem_1fr_5.5rem] items-center gap-3"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs text-neutral-300">{p.provider}</div>
+                        <div className="text-xs text-neutral-300">
+                          {p.provider}
+                          {p.authMode === null && p.provider !== NO_PROVIDER_LABEL
+                            ? ' (deleted provider)'
+                            : ''}
+                        </div>
                         <div className="font-mono text-[10px] text-neutral-400">
                           {formatTokensAtLeast(p.tokens.totalTokens, p.tokens.outputUnknownRuns)}
                         </div>
@@ -886,8 +891,8 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               <CardTitle>By provider</CardTitle>
               <CardDescription>
                 Token totals are normalised before providers are compared: codex and gemini report
-                input inclusive of the cached prefix, the rest exclusive. Deleted providers are
-                treated as exclusive, so their totals may count cached tokens twice.
+                input inclusive of the cached prefix, the rest exclusive. Only unidentified deleted
+                providers are treated as exclusive, so their totals may count cached tokens twice.
               </CardDescription>
             </CardHeader>
             <div className="overflow-x-auto">
@@ -903,8 +908,16 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                 </thead>
                 <tbody>
                   {summary.spend.byProvider.map((p) => (
-                    <tr key={p.provider} className="border-t border-neutral-800">
-                      <td className="py-2 text-neutral-200">{p.provider}</td>
+                    <tr
+                      key={JSON.stringify([p.provider, p.authMode])}
+                      className="border-t border-neutral-800"
+                    >
+                      <td className="py-2 text-neutral-200">
+                        {p.provider}
+                        {p.authMode === null && p.provider !== NO_PROVIDER_LABEL
+                          ? ' (deleted provider)'
+                          : ''}
+                      </td>
                       <td className="py-2 text-right font-mono text-neutral-300">
                         {formatCount(p.invocations)}
                       </td>

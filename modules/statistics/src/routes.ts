@@ -62,6 +62,7 @@ import {
   outputUnknownRowSql,
   outputUnknownRunsSql,
   tokenSumSql,
+  tokenProviderSql,
   realCostRowSql,
   realCostUsdSql,
   notionalCostRowSql,
@@ -825,7 +826,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
       .select({
         startedAt: schema.cliInvocations.startedAt,
         endedAt: schema.cliInvocations.endedAt,
-        provider: schema.cliProviders.name,
+        provider: tokenProviderSql(),
         realUsd: realCostRowSql(),
         notionalUsd: notionalCostRowSql(),
         inputTokens: sql<number>`coalesce((${tu} ->> 'inputTokens')::numeric, 0)::bigint`,
@@ -1223,7 +1224,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
       db
         .select({
           stepId: schema.taskSteps.stepId,
-          provider: schema.cliProviders.name,
+          provider: tokenProviderSql(),
           inputTokens: tokenSumSql(tu, 'inputTokens'),
           outputTokens: outputTokensSumSql(tu),
           outputUnknownRuns: outputUnknownRunsSql(tu),
@@ -1241,10 +1242,10 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
           eq(schema.cliProviders.id, schema.cliInvocations.cliProviderId),
         )
         .where(window)
-        .groupBy(schema.taskSteps.stepId, schema.cliProviders.name),
+        .groupBy(schema.taskSteps.stepId, tokenProviderSql()),
       db
         .select({
-          provider: schema.cliProviders.name,
+          provider: tokenProviderSql(),
           served: servedSql,
           outputTokens: sql<number | null>`(${tu} ->> 'outputTokens')::double precision`,
           wallMs: sql<
@@ -1279,8 +1280,8 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
       });
     }
 
-    // Normalise before summing because raw input has two definitions. Deleted providers
-    // use the same unknown-provider convention as /summary and /timeline.
+    // Normalise before summing because raw input has two definitions. Structural
+    // identities recover deleted providers; unidentified rows keep the exclusive fallback.
     const rawByStep = new Map<string, ReturnType<typeof toRawTotals>[]>();
     for (const r of tokenRows) {
       const list = rawByStep.get(r.stepId);

@@ -50,6 +50,148 @@ describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
       await db.$client.end({ timeout: 5 });
     }
   });
+  it.each([
+    ['antigravity', 'antigravity-log', ['Claude Opus 4.6 (Thinking)'], 110, 190],
+    // Rows written before rawLabels was recorded carry only the source.
+    ['antigravity', 'antigravity-log', undefined, 110, 190],
+    ['antigravity', 'provider-config', [], 110, 190],
+    ['antigravity', null, [], 110, 190],
+    ['gemini', 'gemini-stats', undefined, 140, 110],
+  ] as const)(
+    'normalizes %s equally after provider deletion',
+    async (name, source, rawLabels, stored, expected) => {
+      const [task] = await db
+        .insert(schema.tasks)
+        .values({ userId: owner, type: 'workflow', title: name })
+        .returning();
+      const [step] = await db
+        .insert(schema.taskSteps)
+        .values({ taskId: task!.id, stepId: 'test', stepIndex: 1, title: 'test' })
+        .returning();
+      const [provider] = await db
+        .insert(schema.cliProviders)
+        .values({ userId: owner, name, label: 'arbitrary display label', authMode: 'subscription' })
+        .returning();
+      await db.insert(schema.cliInvocations).values({
+        taskId: task!.id,
+        taskStepId: step!.id,
+        cliProviderId: provider!.id,
+        mode: 'cli',
+        prompt: 'fixture',
+        tokenUsage: {
+          inputTokens: 100,
+          outputTokens: 10,
+          cacheReadTokens: 80,
+          totalTokens: stored,
+        },
+        modelIdentity: {
+          source,
+          requested: source === 'provider-config' ? 'claude-opus-4-6' : null,
+          served:
+            source === 'provider-config' || source === null
+              ? null
+              : name === 'gemini'
+                ? 'gemini-3-pro'
+                : 'claude-opus-4-6',
+          ...(rawLabels ? { rawLabels: [...rawLabels] } : {}),
+          billed: name === 'gemini' ? ['gemini-3-pro'] : [],
+          match: 'unknown',
+        },
+      });
+      const { providerBreakdownWhere } = await import('@haive/shared/stats-server');
+      const { sumNormalizedTokens } = await import('@haive/shared/stats');
+      const stats = async () =>
+        sumNormalizedTokens(
+          await providerBreakdownWhere(db, eq(schema.cliInvocations.taskId, task!.id)),
+        ).totalTokens;
+      expect((await loadUsage(db, task!.id)).totalTokens).toBe(expected);
+      expect(await stats()).toBe(expected);
+      await db.delete(schema.cliProviders).where(eq(schema.cliProviders.id, provider!.id));
+      expect(await stats()).toBe(expected);
+      expect((await loadUsage(db, task!.id)).totalTokens).toBe(expected);
+      expect(
+        await providerBreakdownWhere(db, eq(schema.cliInvocations.taskId, task!.id)),
+      ).toMatchObject([{ provider: name, authMode: null, costBasis: 'unknown' }]);
+      await db
+        .update(schema.cliInvocations)
+        .set({ modelIdentity: null })
+        .where(eq(schema.cliInvocations.taskId, task!.id));
+      expect(await loadUsage(db, task!.id)).toMatchObject({
+        totalTokens: stored,
+        unknownProviderCount: 1,
+        partial: true,
+      });
+    },
+  );
+  it('reconciles one deleted Gemini run across summary, timeline and steps', async () => {
+    const [task] = await db
+      .insert(schema.tasks)
+      .values({ userId: owner, type: 'workflow', title: 'endpoint control' })
+      .returning();
+    const [step] = await db
+      .insert(schema.taskSteps)
+      .values({ taskId: task!.id, stepId: 'test', stepIndex: 1, title: 'test' })
+      .returning();
+    const [provider] = await db
+      .insert(schema.cliProviders)
+      .values({
+        userId: owner,
+        name: 'gemini',
+        label: 'endpoint control',
+        authMode: 'subscription',
+      })
+      .returning();
+    await db.insert(schema.cliInvocations).values({
+      taskId: task!.id,
+      taskStepId: step!.id,
+      cliProviderId: provider!.id,
+      mode: 'cli',
+      prompt: 'fixture',
+      startedAt: new Date('2026-11-05T10:00:00Z'),
+      endedAt: new Date('2026-11-05T10:00:01Z'),
+      tokenUsage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 80, totalTokens: 140 },
+      modelIdentity: {
+        source: 'gemini-stats',
+        requested: null,
+        served: 'gemini-3-pro',
+        billed: ['gemini-3-pro'],
+        match: 'unknown',
+      },
+    });
+    await db.delete(schema.cliProviders).where(eq(schema.cliProviders.id, provider!.id));
+    const { configService } = await import('@haive/shared');
+    vi.spyOn(configService, 'get').mockResolvedValue(null);
+    const { default: createStatsRoutes } = await import('@haive/module-statistics/routes');
+    const statsApp = new Hono<AppEnv>();
+    statsApp.use('*', async (c, next) => {
+      c.set('userId', owner);
+      c.set('userRole', 'user');
+      await next();
+    });
+    statsApp.route('/stats', createStatsRoutes({ db }));
+    const get = async <T>(endpoint: string): Promise<T> => {
+      const res = await statsApp.request(
+        `/stats/${endpoint}?from=2026-11-01T00:00:00Z&to=2026-11-10T00:00:00Z&timeZone=UTC`,
+      );
+      expect(res.status).toBe(200);
+      return res.json() as Promise<T>;
+    };
+    const summary = await get<{ tokens: { totalTokens: number } }>('summary');
+    const timeline = await get<{ days: { totalTokens: number }[] }>('timeline');
+    const steps = await get<{ rows: { tokens: { totalTokens: number } }[] }>('steps');
+    expect(summary.tokens.totalTokens).toBe(110);
+    expect
+      .soft(timeline.days.reduce((n: number, d: { totalTokens: number }) => n + d.totalTokens, 0))
+      .toBe(110);
+    expect
+      .soft(
+        steps.rows.reduce(
+          (n: number, s: { tokens: { totalTokens: number } }) => n + s.tokens.totalTokens,
+          0,
+        ),
+      )
+      .toBe(110);
+  });
   it('snapshots defaults, omission, per-task overrides and explicit off in the inserting statement', async () => {
     const create = async (budget?: { tokenLimit: number | null; costLimitUsd: string | null }) =>
       (
