@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ensureEnvKeys, envValue, literalEnvValues } from './envkeys.js';
+import { ensureEnvKeys, envValue, literalEnvValues, redactInstallValues } from './envkeys.js';
 
 let dir: string;
 let file: string;
@@ -168,3 +168,17 @@ it.each(["REQUIRED='${OTHER}'\n", 'REQUIRED=a$$b\n'])(
     expect(await ensureEnvKeys(file, [{ key: 'REQUIRED', generate: 'never' }])).toEqual([]);
   },
 );
+
+it('redacts a longer value before its earlier prefix', async () => {
+  const prefix = randomBytes(8).toString('hex');
+  const longer = prefix + randomBytes(8).toString('hex');
+  await writeFile(file, `FIRST=${prefix}\nSECOND=${longer}\n`);
+  expect(await redactInstallValues(dir, `${longer} ${prefix}`)).toBe('[redacted] [redacted]');
+});
+
+it('keeps seven characters and redacts eight', async () => {
+  const eight = randomBytes(4).toString('hex');
+  const seven = eight.slice(0, 7);
+  await writeFile(file, `SHORT=${seven}\nLONG=${eight}\n`);
+  expect(await redactInstallValues(dir, `${seven} ${eight}`)).toBe(`${seven} [redacted]`);
+});

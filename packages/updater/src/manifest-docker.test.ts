@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ exec: vi.fn(), spawn: vi.fn() }));
 vi.mock('node:child_process', () => ({
   execFile: Object.assign(vi.fn(), { [Symbol.for('nodejs.util.promisify.custom')]: h.exec }),
@@ -257,8 +257,9 @@ it.each(['pullImages', 'composeUp', 'composeStop'] as const)(
       const error = await dk[operation]({ dir, files: ['docker-compose.yml'] }, {}, []).catch(
         (err: Error) => err,
       );
-      expect(error).toBeInstanceOf(Error);
-      expect(JSON.stringify(error).includes(value)).toBe(false);
+      assert.instanceOf(error, Error);
+      expect(error.message).not.toContain(value);
+      expect(error.stack).not.toContain(value);
       expect(error).toMatchObject({
         code: 1,
         signal: 'SIGTERM',
