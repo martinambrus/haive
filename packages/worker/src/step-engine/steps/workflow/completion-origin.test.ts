@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { configService, extractFormDefaults } from '@haive/shared';
+import { configService, extractFormDefaults, validateFormValues } from '@haive/shared';
 import type { StepContext } from '../../step-definition.js';
 import * as gitExec from '../../../repo/git-exec.js';
 import { OriginUrlError } from '../../../repo/git-push.js';
@@ -31,7 +31,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-async function setup(kind: string) {
+async function setup(kind: string, presetPush?: boolean) {
   const root = await mkdtemp(path.join(tmpdir(), 'completion-origin-'));
   dirs.push(root);
   const repo = path.join(root, 'repo');
@@ -83,7 +83,12 @@ async function setup(kind: string) {
         }),
       }),
       query: {
-        tasks: { findFirst: async () => ({ repositoryId: null }) },
+        tasks: {
+          findFirst: async () => ({
+            repositoryId: null,
+            preAnswers: { [gate4PushStep.metadata.id]: { push: presetPush } },
+          }),
+        },
         taskSteps: { findFirst: async () => ({ mergeResolveState: null }) },
         // No database restore is owed, so step 12's completion check lets the task finish.
         taskEvents: { findFirst: async () => undefined },
@@ -183,3 +188,25 @@ it('explains that a cross-branch merge stays local when an existing origin is re
   expect(note).toHaveProperty('body', expect.stringContaining('Retry this step'));
   expect(note).toHaveProperty('body', expect.stringContaining(reason));
 });
+
+it.each([true, false, undefined])(
+  'preserves preset push intent %s when an origin refusal form validates to an empty answer',
+  async (push) => {
+    const { ctx, reason } = await setup('git', push);
+    const detected = await gate4PushStep.detect!(ctx);
+    const form = await gate4PushStep.form!(ctx, detected);
+    expect(form!.fields.some((field) => field.id === 'push')).toBe(false);
+    const validated = validateFormValues(form!, { push });
+    expect(validated).toEqual({ success: true, data: {} });
+    if (!validated.success) throw new Error('expected valid preset');
+    const result = gate4PushStep.apply!(ctx, {
+      detected,
+      formValues: validated.data,
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: null,
+    });
+    if (push === true) await expect(result).rejects.toThrow(reason);
+    else await expect(result).resolves.toMatchObject({ pushed: false, message: reason });
+  },
+);

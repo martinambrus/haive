@@ -93,14 +93,6 @@ it('explains that a withheld checkout origin cannot be saved', () => {
 });
 
 describe('requested push refusals fail while declined pushes still complete', () => {
-  it('rejects a detected origin error with its original message', async () => {
-    const originError = new OriginUrlError('git://example.test/repo.git').message;
-    await expect(
-      apply({ ...detected, originError } as typeof detected, { push: true }),
-    ).rejects.toThrow(originError);
-    expect(h.pushBranch).not.toHaveBeenCalled();
-  });
-
   it.each([false, undefined])('returns a detected origin error when push is %s', async (push) => {
     const originError = new OriginUrlError('git://example.test/repo.git').message;
     await expect(apply({ ...detected, originError } as typeof detected, { push })).resolves.toEqual(

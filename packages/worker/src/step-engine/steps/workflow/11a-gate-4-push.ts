@@ -263,6 +263,8 @@ interface PushGateDetect extends OriginSnapshot {
   branch: string | null;
   hasOrigin: boolean;
   originError?: string | null;
+  /** Preset intent survives the display-only origin-error form; absent in older snapshots. */
+  presetPushRequested?: boolean;
   recentCommits: string;
   repositoryId: string | null;
   boundCredentialId: string | null;
@@ -304,8 +306,9 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
 
     const task = await ctx.db.query.tasks.findFirst({
       where: eq(schema.tasks.id, ctx.taskId),
-      columns: { repositoryId: true },
+      columns: { repositoryId: true, preAnswers: true },
     });
+    const presetPushRequested = task?.preAnswers?.['11a-gate-4-push']?.push === true;
     const repositoryId = task?.repositoryId ?? null;
     const repo = repositoryId
       ? await ctx.db.query.repositories.findFirst({
@@ -381,6 +384,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
       hasOrigin,
       ...origin,
       originError,
+      presetPushRequested,
       recentCommits,
       repositoryId,
       boundCredentialId: repo?.credentialsSecretId ?? null,
@@ -553,7 +557,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     const detected = args.detected;
 
     if (detected.originError) {
-      if (values.push) throw new Error(detected.originError);
+      if (values.push || detected.presetPushRequested) throw new Error(detected.originError);
       return {
         pushed: false,
         remote: null,
