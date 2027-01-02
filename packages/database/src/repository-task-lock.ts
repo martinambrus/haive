@@ -212,11 +212,11 @@ export async function checkRevive(
       .from(schema.repositories)
       .where(eq(schema.repositories.id, row.repositoryId));
     if (!repo) return { task: row, refusal: { reason: 'no-repository' } };
+    if (await retainsLiveAdmission(tx, taskId)) return null;
     if (isPlanOrderingTask(row.type)) {
       const other = await findOpenPlanSequence(tx, row.repositoryId, taskId);
       if (other) return { task: row, refusal: { reason: 'live-plan-sequence', taskId: other.id } };
     }
-    if (await retainsLiveAdmission(tx, taskId)) return null;
     if (isRootClaimLive(repo.rootClaimedAt))
       return {
         task: row,

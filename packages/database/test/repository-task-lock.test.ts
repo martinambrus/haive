@@ -194,6 +194,19 @@ describe.skipIf(!url)('ordering revival admission, on Postgres', () => {
     },
   );
 
+  it('a live ordering task retains Retry admission beside another open pass', async () => {
+    const { repositoryId, taskId } = await seed();
+    await db.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, taskId));
+    await db.insert(schema.tasks).values({
+      userId,
+      repositoryId,
+      type: 'plan_build',
+      title: 'legacy peer',
+      status: 'running',
+    });
+    expect(await db.transaction((tx) => checkRevive(tx, taskId))).toBeNull();
+  });
+
   it('lets just one of two failed passes revive under their creation key', async () => {
     const { repositoryId, taskId } = await seed();
     const [other] = await db
