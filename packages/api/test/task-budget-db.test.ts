@@ -52,6 +52,8 @@ describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
   });
   it.each([
     ['antigravity', 'antigravity-log', ['Claude Opus 4.6 (Thinking)'], 110, 190],
+    // Rows written before rawLabels was recorded carry only the source.
+    ['antigravity', 'antigravity-log', undefined, 110, 190],
     ['antigravity', 'provider-config', [], 110, 190],
     ['antigravity', null, [], 110, 190],
     ['gemini', 'gemini-stats', undefined, 140, 110],
