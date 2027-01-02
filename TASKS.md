@@ -233,6 +233,8 @@ status: done 2027-01-01, merged #1996 cd25a3ea7 23:31:03Z (install: libs, then a
 
 Members (their text stays in the parent blocks): T795 (Files read headline shows "≈0" estimated tokens when only unweighted runs read files), T671 item 1 (aggregate tile prints zero check counts for a window recorded before checks were), T701 (admin unpriced-run inventory links to tasks the admin cannot open).
 
+Leftovers (found in review, not fixed; PRE-EXISTING, minor): a bucket that mixes weighted and unweighted agents can still show about zero tokens for the weighted part.
+
 ### T1067 · Adapter sign-in findings from the T1061 review
 
 status: item 1 waits on an owner decision (morning Q&A 2027-01-01: should a codex API-key row with no base URL run on its key through the same model-provider override, pointed at OpenAI's default endpoint; recommended yes; today it is the documented "Not routed" limit, `docs/architecture/cli-adapters.md` ~:172-174); item 2 CLOSED 2027-01-01T23:52Z by TASKS_01 as the measured, documented grok probe limit (`worker/src/cli-adapters/auth-probe.ts` ~:395-403: a bad key reads ok until the first real run; telling them apart needs a spending call or a vendor-count branch, both refused there), T994 item 89 stays open for the transient expiry; item 3 [parked: latent 2027-01-01 by TASKS_01: no production step builds a `kind: 'subagent'` dispatch input (only the dispatcher's handling, `orchestrator/dispatcher.ts` ~:150, ~:1361), same as T1056 item 2; resume when a step dispatches sub-agents] · lane: TASKS_01 · kind: fix · found: TASKS_02's T1061 review 2027-01-01
@@ -282,6 +284,8 @@ Members (their text stays in the parent blocks): T747 item 9 (an API-key claude 
 status: done 2027-01-01, merged #1997 57e13291a 23:58:19Z (install: worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members: T595 item 14 (gate 3 can commit staged bytes it did not show for assume-unchanged or skip-worktree entries), T495 item 2 (a failed changed-file read leaves `task.changedPaths` silently short).
+
+Leftovers (found in review, not fixed; PRE-EXISTING, minor): the history marker can record a partial list; a `rev-parse` that prints nothing can write NULL over a known value; the hidden-flag check and the commit can race with a flag change; the refusal text grows with the number of hidden paths; non-UTF-8 path names are shown escaped.
 
 ### T1059 · Parked audit bundle: environment template readiness
 
