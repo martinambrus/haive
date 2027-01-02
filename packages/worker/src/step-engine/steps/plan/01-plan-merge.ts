@@ -682,7 +682,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           'The conflicts are resolved in a scratch worktree — your checkout has not moved. ' +
           'Confirm to bring the result in and push it, or describe a change for the agent.',
       fields: [
-        ...(stuck ? [] : pushOriginNote(detected.pushOrigin ?? {}, true, true)),
+        ...(stuck ? [] : pushOriginNote(detected.pushOrigin ?? {}, PUSH_MISMATCH, true)),
         {
           type: 'select',
           id: 'decision',

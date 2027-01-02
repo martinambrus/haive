@@ -35,6 +35,7 @@ import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.
 import { pushOriginNote, pushDestination } from '../../push-preview.js';
 import {
   approvedOrigin,
+  PushMismatchError,
   pushOriginSnapshot,
   savedTaskRemote,
   type PushOriginSnapshot,
@@ -164,6 +165,10 @@ async function recoverSessionCommit(
   }
   return recorded;
 }
+const PUSH_BY_HAND =
+  'To push by hand, open the repository terminal, check the current branch and inspect all origin addresses with `git remote -v`, correct any unexpected addresses, then run `git push origin HEAD` from the intended branch.';
+const RUN_APP_MISMATCH =
+  'Every fetch and push address of origin must match the approved destination.';
 
 export interface RunAppReadyDetect extends Partial<PushOriginSnapshot> {
   /** Runtime mode + URL the app is serving on (resolved via ensureAppServing). */
@@ -581,7 +586,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       });
     }
     if (detected.hasOrigin && !detected.branchError) {
-      fields.push(...pushOriginNote(detected), {
+      fields.push(...pushOriginNote(detected, RUN_APP_MISMATCH), {
         type: 'checkbox',
         id: 'push',
         label: `Push ${detected.branch ?? 'this branch'} to origin${pushDestination(detected)} before finishing`,
@@ -788,7 +793,13 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           pushed = true;
         }
       } catch (err) {
-        pushNote = ` (push failed: ${safeErrorMessage(err)})`;
+        if (err instanceof PushMismatchError) {
+          const message = `The push was skipped. ${RUN_APP_MISMATCH} ${PUSH_BY_HAND}`;
+          pushNote = ` (${message})`;
+          await warnStep(ctx, [message]);
+        } else {
+          pushNote = ` (push failed: ${safeErrorMessage(err)})`;
+        }
         ctx.logger.warn(
           { ...safeErrorDetails(err), taskId: ctx.taskId },
           'run-app-ready: push failed',

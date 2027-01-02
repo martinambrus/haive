@@ -308,12 +308,16 @@ describe('run-app ready gate apply when a push is asked for', () => {
     expect.soft(JSON.stringify(form)).toContain(`Push: \`${first}\`, \`${httpOrigin(other)}\``);
     expect.soft(JSON.stringify([form, detected])).not.toContain('secret-query');
     git(repo, ['config', '--replace-all', 'remote.origin.pushurl', httpOrigin(other)]);
-    const { out } = await apply(repo, { ...detected }, { commit: false, push: true });
+    const { out, warning } = await apply(repo, { ...detected }, { commit: false, push: true });
     expect.soft(out).toMatchObject({
       finished: true,
       pushed: false,
       message: expect.stringContaining('Every fetch and push address'),
     });
+    expect.soft(out.message).toMatch(/push was skipped.*by hand.*git push/i);
+    expect.soft(out.message).not.toMatch(/retry/i);
+    expect(warning()).toMatch(/push was skipped.*by hand.*git push/i);
+    expect.soft(JSON.stringify(form)).not.toMatch(/choose Retry/i);
     expect(git(other, ['for-each-ref']).toString()).toBe('');
   });
 

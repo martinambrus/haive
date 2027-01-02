@@ -105,6 +105,9 @@ export async function getOriginIdentities(cwd: string, signal?: AbortSignal) {
 export const PUSH_MISMATCH =
   'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.';
 
+export const ONBOARDING_PUSH_MISMATCH =
+  'Push skipped. Every fetch and push address of origin must match the address approved in step 12. Remove any extra address or push rewrite in the repository terminal. If the remote changed, choose Retry on step 12 to review and approve the new destination.';
+
 export class PushMismatchError extends Error {
   constructor() {
     super(PUSH_MISMATCH);

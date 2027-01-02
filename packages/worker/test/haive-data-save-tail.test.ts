@@ -271,11 +271,18 @@ describe('data Save failure and race controls', () => {
     expect(h.record).not.toHaveBeenCalled();
   });
   it('refuses a stale push approval without losing the local save', async () => {
-    expect(await saveHaiveData({ ...payload, pushApproval: '0'.repeat(64) })).toMatchObject({
+    const result = await saveHaiveData({ ...payload, pushApproval: '0'.repeat(64) });
+    expect(result).toMatchObject({
       outcome: 'refused',
       pushed: false,
-      refusal: { code: 'origin_mismatch' },
+      refusal: {
+        code: 'origin_mismatch',
+        message: expect.stringMatching(
+          /commit was kept.*Change remote.*Repositories page.*Save & push again/i,
+        ),
+      },
     });
+    expect(result.refusal).toMatchObject({ message: expect.not.stringMatching(/retry|\/repos/i) });
     expect(h.fetch).not.toHaveBeenCalled();
   });
   it('reports failed index sync', async () => {

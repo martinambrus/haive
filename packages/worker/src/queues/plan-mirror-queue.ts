@@ -768,8 +768,11 @@ export async function saveCore(
       ...(upstreamError ? { upstreamError } : {}),
     });
   } catch (err) {
-    if (err instanceof PushMismatchError)
-      throw new PlanMirrorRefusal(err.message, { code: 'origin_mismatch', message: err.message });
+    if (err instanceof PushMismatchError) {
+      const message =
+        'Push skipped. Your commit was kept locally. Every fetch and push address of origin must match the approved destination. Remove extra addresses or push rewrites in the repository terminal, or use Change remote on the Repositories page. Refresh the page, review the destination and choose Save & push again.';
+      throw new PlanMirrorRefusal(message, { code: 'origin_mismatch', message });
+    }
     if (seams.onFailure) seams.onFailure(err, failureCode);
     else if (!(err instanceof PlanMirrorRefusal)) {
       await recordPlanMirrorError(getDb(), repo.id, err).catch(() => undefined);

@@ -46,6 +46,8 @@ import {
   gitRun,
   pushBranch,
   approvedOrigin,
+  ONBOARDING_PUSH_MISMATCH,
+  PushMismatchError,
   type OriginSnapshot,
   scrubSecret,
 } from '../repo/git-push.js';
@@ -898,9 +900,11 @@ async function reachDone(
         params,
         pushing,
         // The base may only have been ahead of origin, with nothing merged.
-        `Pushing '${state.baseBranch}' to origin failed: ${safeErrorMessage(
-          err,
-        )} The local '${state.baseBranch}' keeps its commits — retry the push.`,
+        err instanceof PushMismatchError && params.stepDef.metadata.id === '13-onboarding-push'
+          ? ONBOARDING_PUSH_MISMATCH
+          : `Pushing '${state.baseBranch}' to origin failed: ${safeErrorMessage(
+              err,
+            )} The local '${state.baseBranch}' keeps its commits — retry the push.`,
       );
       return {
         resolved: false,

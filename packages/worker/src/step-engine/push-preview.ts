@@ -19,7 +19,7 @@ export function pushDestination(
 
 export function pushOriginNote(
   origin: Partial<PushOriginSnapshot>,
-  predictRefusal = true,
+  refusal: string | false = PUSH_MISMATCH,
   showSingle = false,
 ): FormSchema['fields'] {
   const { addresses } = origin;
@@ -36,7 +36,7 @@ export function pushOriginNote(
       },
     ];
   if (addresses) {
-    const refused = predictRefusal && addresses.mismatch;
+    const refused = addresses.mismatch && refusal;
     const lines = [
       `Fetch: ${addresses.fetch.map(code).join(', ')}`,
       `Push: ${addresses.push.map(code).join(', ')}`,
@@ -50,7 +50,7 @@ export function pushOriginNote(
       lines.push(
         'The addresses differ only in a hidden part (a login, query or fragment) or in spelling, such as an explicit port or letter case.',
       );
-    if (refused) lines.push(PUSH_MISMATCH);
+    if (refused) lines.push(refused);
     return [
       {
         type: 'note',

@@ -13,7 +13,7 @@ import {
   approvedOrigin,
   matchesOrigin,
   getOriginIdentities,
-  PUSH_MISMATCH,
+  ONBOARDING_PUSH_MISMATCH,
   type OriginSnapshot,
   getOriginUrl,
   savedTaskRemote,
@@ -184,7 +184,7 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
         const live = await getOriginIdentities(ctx.repoPath);
         if (!live) return { ...empty, currentBranch };
         if (!matchesOrigin(live, await approvedOrigin(handoff.approval)))
-          return { ...empty, currentBranch, originError: PUSH_MISMATCH };
+          return { ...empty, currentBranch, originError: ONBOARDING_PUSH_MISMATCH };
         originUrl = handoff.approval!.originUrl;
       } else {
         originUrl = await getOriginUrl(ctx.repoPath, { saved: await savedTaskRemote(ctx) });

@@ -54,13 +54,15 @@ it.each([['https://example.test/a', 'https://example.test/b'], ['https://example
   'refuses a second or changed address before integrating (%s)',
   async (...identities) => {
     vi.spyOn(gitPush, 'getOriginIdentities').mockResolvedValueOnce({ identities, withheld: false });
-    await expect(
-      saveCore(payload, {
-        prepare: async () => ({ files: [], repoPath: '/repo' }),
-        commit: async () => ({ committed: false, commitSha: null }),
-        afterLanding: vi.fn(),
-      }),
-    ).rejects.toThrow('Push skipped because the origin');
+    const refusal = saveCore(payload, {
+      prepare: async () => ({ files: [], repoPath: '/repo' }),
+      commit: async () => ({ committed: true, commitSha: 'sha' }),
+      afterLanding: vi.fn(),
+    });
+    await expect(refusal).rejects.toThrow(
+      /commit was kept.*Change remote.*Repositories page.*Save & push again/i,
+    );
+    await expect(refusal).rejects.not.toThrow(/retry|\/repos/i);
     expect(h.fetch).not.toHaveBeenCalled();
   },
 );
