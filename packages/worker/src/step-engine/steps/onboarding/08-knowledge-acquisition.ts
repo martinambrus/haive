@@ -247,6 +247,7 @@ async function collectShortFileTree(
       return true;
     },
     4,
+    (name) => name === '.haive',
   );
   const capped = files.slice(0, 100);
   const tree = capped.join('\n');
@@ -2379,14 +2380,22 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     let citationScanFailed = false;
     let formBodyFailed = false;
     const topicLabel = (entry: KbEntry) => `${codeLine(entry.title)} (${codeLine(entry.id)})`;
+    const draftPaths = new Set<string>();
+    const keepDraft = (item: { bodyPath?: string }) => {
+      if (typeof item.bodyPath === 'string' && item.bodyPath) draftPaths.add(item.bodyPath);
+    };
     const omitted: string[] = [];
     const unreadable: string[] = [];
     for (const { item } of entryBodies.failures) {
       if (!selected.has(item.selectionValue)) continue;
+      keepDraft(item);
       if (omittedBody(item)) omitted.push(topicLabel(item));
       else unreadable.push(topicLabel(item));
     }
-    for (const { item } of updateBodies.failures) unreadable.push(codeLine(item.title));
+    for (const { item } of updateBodies.failures) {
+      keepDraft(item);
+      unreadable.push(codeLine(item.title));
+    }
     const notSaved: string[] = [];
     await ensureDirNoFollow(ctx.repoPath, KB_DIR);
 
@@ -2479,18 +2488,23 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       const src = existingByPath.get(existingKbKey(u.path));
       if (!src) {
         unknownPaths.push(u.path);
+        keepDraft(u);
         notSaved.push(
           `Haive has not saved the update ${codeLine(u.title)} because the page path is unknown.`,
         );
         continue;
       }
       const dest = routePlacement(u) ?? src.relPath;
-      if (!sanitizeKbRelPath(dest).ok) continue;
       const blocked = (reason: string) => {
+        keepDraft(u);
         notSaved.push(
           `Haive has not saved the update to ${codeLine(src.relPath)} because ${reason}.`,
         );
       };
+      if (!sanitizeKbRelPath(dest).ok) {
+        blocked('the local path was refused');
+        continue;
+      }
       // The form offered a move of the original bytes. An update must neither
       // rewrite that source in place nor put another page into its slot.
       if (rerouteSources.has(src.relPath) || resumed.has(src.relPath)) {
@@ -2838,6 +2852,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         chosen.filter((e) => localChosen.has(e)),
         failedPromotions,
         (entry) => {
+          keepDraft(entry);
           notSaved.push(
             `Haive has not saved ${topicLabel(entry)} because another topic was selected for the same page.`,
           );
@@ -2921,6 +2936,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       // Report every saved topic in selection order even when several share one page.
       for (const r of routed) {
         const relPath = saved.get(r);
+        if (relPath === undefined) keepDraft(r.entry);
         if (relPath) {
           written.push({ id: r.entry.id, filePath: path.join(kbDir, relPath), source: 'llm' });
         } else if (refused.has(r)) {
@@ -3028,7 +3044,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const draftsKept = bodyFailures.length > 0 || notSaved.length > 0;
     if (draftsKept) {
       try {
-        const kept = await keepKbDrafts(ctx.repoPath, ctx.taskId);
+        const kept = await keepKbDrafts(ctx.repoPath, ctx.taskId, draftPaths, ctx.logger);
         if (kept) notes.push(`Haive kept the staged drafts in ${code(kept)}.`);
       } catch (err) {
         ctx.logger.warn(

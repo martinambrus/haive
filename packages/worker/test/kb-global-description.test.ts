@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +23,9 @@ vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal)
   return { ...actual, clearTaskPromotedDrafts: async () => 0, promoteToGlobalKbDraft: h.promote };
 });
 
+import { agentDiscoveryStep } from '../src/step-engine/steps/onboarding/06_5-agent-discovery.js';
+import { knowledgeQaPrepStep } from '../src/step-engine/steps/onboarding/09-qa.js';
+import { collectShortFileTree } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
 import { knowledgeAcquisitionStep } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
 import { knowledgeQaResolveStep } from '../src/step-engine/steps/onboarding/09_2-qa-resolve.js';
 import * as scan from '../src/step-engine/steps/onboarding/_kb-scan-reads.js';
@@ -598,6 +610,107 @@ describe('08 global entries and descriptions', () => {
     expect(second).not.toBe(first);
     expect(await readFile(path.join(first, 'topic.md'), 'utf8')).toContain('Keep this draft.');
     expect(await readFile(path.join(repo, '.haive/kb-kept/.gitignore'), 'utf8')).toBe('*\n');
+  });
+
+  it('keeps only unsaved and ticked unreadable bodies, including nested files', async () => {
+    const topic = await stagedTopic('INDEX');
+    const dir = path.join(repo, '.haive/kb-draft');
+    await mkdir(path.join(dir, 'nested'));
+    const staged = async (id: string, text: string) => {
+      const bodyPath = '.haive/kb-draft/nested/' + id + '.md';
+      await writeFile(path.join(repo, bodyPath), text);
+      return { ...topic, id, bodyPath };
+    };
+    const entries = [
+      topic,
+      await staged('saved', '## Saved\n\nOK'),
+      await staged('bad', 'No sections'),
+      await staged('unticked', 'No sections'),
+      {
+        ...(await staged('promoted', '## Rule\n\nUse a file.')),
+        scope: 'global',
+        category: 'anti_pattern',
+      },
+    ];
+    const out = await apply({ entries }, { selectedTopics: ['INDEX', 'saved', 'bad', 'promoted'] });
+    expect(out.written.map((w) => w.id).sort()).toEqual(['promoted', 'saved']);
+    const kept = keptDirectory(out.degradedNote);
+    expect(await readdir(kept, { recursive: true })).toEqual(
+      expect.arrayContaining(['topic.md', 'nested/bad.md']),
+    );
+    expect(await readdir(path.join(kept, 'nested'))).toEqual(['bad.md']);
+  });
+
+  async function keepFor(taskId: string) {
+    const topic = await stagedTopic('INDEX');
+    const out = await apply(
+      { entries: [topic] },
+      { selectedTopics: ['INDEX'] },
+      { ...ctx(), taskId },
+    );
+    return keptDirectory(out.degradedNote);
+  }
+
+  it('names the task with its first eight characters and hash', async () => {
+    const kept = await keepFor('abcd1234-5678');
+    expect(path.basename(path.dirname(kept))).toMatch(/^abcd1234-[0-9a-f]{64}$/);
+  });
+
+  it('keeps three attempts including the latest and expires only wholly stale tasks', async () => {
+    const old = new Date(Date.now() - 31 * 86400000);
+    const stale = await keepFor('stale');
+    await utimes(stale, old, old);
+    const recent = await keepFor('recent');
+    const earlier = await keepFor('recent');
+    await utimes(earlier, old, old);
+    const attempts: string[] = [];
+    for (let i = 4; i > 0; i--) {
+      const kept = await keepFor('active');
+      const time = new Date(Date.now() - i * 86400000);
+      await utimes(kept, time, time);
+      attempts.push(kept);
+    }
+    expect.soft((await readdir(path.dirname(attempts[3]!))).sort()).toEqual(
+      attempts
+        .slice(1)
+        .map((a) => path.basename(a))
+        .sort(),
+    );
+    await expect(readdir(path.dirname(stale))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(path.join(recent, 'topic.md'), 'utf8')).toContain('Keep this draft.');
+    expect(await readdir(path.dirname(recent))).toHaveLength(2);
+  });
+
+  it('logs a failed expiry without preventing the next keep', async () => {
+    const stale = await keepFor('old');
+    const past = new Date(0);
+    await utimes(stale, past, past);
+    const remove = fsSafe.removeNoFollow;
+    const spy = vi.spyOn(fsSafe, 'removeNoFollow').mockImplementation(async (root, rel, opts) => {
+      if (rel === path.relative(repo, path.dirname(stale))) throw failure;
+      return remove(root, rel, opts);
+    });
+    const context = ctx();
+    const warn = vi.spyOn(context.logger, 'warn');
+    const topic = await stagedTopic('INDEX');
+    const out = await apply({ entries: [topic] }, { selectedTopics: ['INDEX'] }, context);
+    expect(await readdir(keptDirectory(out.degradedNote))).toEqual(['topic.md']);
+    expect(spy).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'EIO' }), expect.any(String));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private storage path');
+  });
+
+  it.each([
+    ['06_5', async () => (await agentDiscoveryStep.detect(ctx())).__fileTree],
+    ['08', async () => (await knowledgeAcquisitionStep.detect(ctx())).__fileTree],
+    ['09', async () => (await knowledgeQaPrepStep.detect(ctx())).__fileTree],
+    ['09_5', async () => collectShortFileTree(repo)],
+  ] as const)('excludes .haive from the %s prompt file tree', async (_, tree) => {
+    const dir = path.join(repo, '.haive/kb-kept/task/attempt');
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'draft.md'), 'Scratch');
+    await writeFile(path.join(repo, 'source.ts'), 'Source');
+    expect(await tree()).toBe('source.ts');
   });
 
   it('warns when a linked archive leaves the draft in temporary staging', async () => {

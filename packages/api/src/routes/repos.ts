@@ -2778,6 +2778,8 @@ export async function resetOnboardingArtifacts(
     await removeIfEmpty(parent);
   }
 
+  // Keep .haive itself out of the empty-parent sweep. Other tasks share it.
+  await remove('.haive/kb-kept', true);
   for (const rel of ONBOARDING_RESET_FILES) await remove(rel, false);
   // The claim file of a row retired at a git-data path too, and of a git-data claim only the sync
   // base names: no live row names them.

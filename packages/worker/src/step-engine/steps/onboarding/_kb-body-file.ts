@@ -10,7 +10,6 @@ import {
   readTextNoFollow,
   relUnder,
   removeNoFollow,
-  walkFilesNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import path from 'node:path';
@@ -284,7 +283,7 @@ async function repositoryOwner(repoPath: string) {
 export async function prepareAgentWritableDir(
   repoPath: string,
   relDir: string,
-  logger?: { warn: (obj: unknown, msg?: string) => void },
+  logger?: DraftLogger,
 ): Promise<void> {
   const abs = path.resolve(repoPath, relDir);
   // EMPTY it first. Body paths are deterministic (`<id>.md`), so a retry that declares a path
@@ -308,40 +307,97 @@ export async function prepareAgentWritableDir(
   }
 }
 
+const KEPT_ROOT = '.haive/kb-kept';
+const KEPT_ATTEMPTS = 3;
+const KEPT_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+type DraftLogger = { warn: (obj: unknown, msg?: string) => void };
+
+async function pruneKbDrafts(
+  repoPath: string,
+  task: string,
+  hash: string,
+  logger: DraftLogger,
+  limit = KEPT_ATTEMPTS,
+  maxAgeMs = KEPT_AGE_MS,
+): Promise<void> {
+  const cutoff = Date.now() - maxAgeMs;
+  const current: { rel: string; mtime: number }[] = [];
+  const warn = (err: unknown) =>
+    logger.warn(safeErrorDetails(err), 'kb: could not prune kept drafts');
+  const dirs = await readdirNoFollow(repoPath, KEPT_ROOT, { strict: true }).catch(warn);
+  if (!dirs) return;
+  for (const dir of dirs) {
+    if (!dir.isDirectory()) continue;
+    const parent = `${KEPT_ROOT}/${dir.name}`;
+    try {
+      const attempts = [];
+      for (const entry of (await readdirNoFollow(repoPath, parent, { strict: true })) ?? []) {
+        if (!entry.isDirectory()) continue;
+        const rel = `${parent}/${entry.name}`;
+        const info = await lstatNoFollow(repoPath, rel, { strict: true });
+        if (info?.kind === 'directory') attempts.push({ rel, mtime: info.stats.mtimeMs });
+      }
+      // A task can have older attempts in the original hash-only directory.
+      if (attempts.length && attempts.every((a) => a.mtime < cutoff)) {
+        await removeNoFollow(repoPath, parent, { recursive: true });
+      } else if (dir.name === task || dir.name === hash) {
+        current.push(...attempts);
+      }
+    } catch (err) {
+      warn(err);
+    }
+  }
+  // Reserve one of the three slots for the attempt about to be written.
+  current.sort((a, b) => b.mtime - a.mtime);
+  for (const { rel } of current.slice(limit - 1)) {
+    await removeNoFollow(repoPath, rel, { recursive: true }).catch(warn);
+  }
+}
+
 /** The worker can replay this reply until the step is recorded. Leave staging intact
  * for that replay. The next dispatch empties it before the agent writes again. */
-export async function keepKbDrafts(repoPath: string, taskId: string): Promise<string | null> {
+export async function keepKbDrafts(
+  repoPath: string,
+  taskId: string,
+  paths: ReadonlySet<string>,
+  logger: DraftLogger,
+): Promise<string | null> {
   if (!(await readdirNoFollow(repoPath, KB_DRAFT_DIR, { strict: true }))?.length) return null;
   const owner = await repositoryOwner(repoPath);
-  const root = '.haive/kb-kept';
-  const task = createHash('sha256').update(taskId).digest('hex');
-  const kept = `${root}/${task}/${randomUUID()}`;
   // An initial onboarding commit stages the whole tree, including both copies.
   const ignore = `${KB_DRAFT_DIR}/.gitignore`;
   if (!(await lstatNoFollow(repoPath, ignore, { strict: true }))) {
     await writeFileNoFollow(repoPath, ignore, '*\n', { mode: 'create-exclusive', owner });
   }
-  await writeFileNoFollow(repoPath, `${root}/.gitignore`, '*\n', {
+  const files = new Set<string>();
+  for (const declared of paths) {
+    try {
+      files.add(await resolveStagedRel(repoPath, declared));
+    } catch (err) {
+      // A missing or refused path has no regular file to keep. Preserve its siblings.
+      if (!(err instanceof KbBodyPathError) && !isPathContainmentError(err)) throw err;
+    }
+  }
+  if (!files.size) return null;
+  const hash = createHash('sha256').update(taskId).digest('hex');
+  const prefix = taskId.slice(0, 8).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const task = `${prefix}-${hash}`;
+  const kept = `${KEPT_ROOT}/${task}/${randomUUID()}`;
+  await writeFileNoFollow(repoPath, `${KEPT_ROOT}/.gitignore`, '*\n', {
     createParents: true,
     replaceLeafLink: true,
     owner,
   });
-  let copied = false;
-  for await (const file of walkFilesNoFollow(repoPath, KB_DRAFT_DIR)) {
-    if (file.path === '.gitignore') continue;
-    await copyFileNoFollow(
-      repoPath,
-      `${KB_DRAFT_DIR}/${file.path}`,
-      repoPath,
-      `${kept}/${file.path}`,
-      {
-        createParents: true,
-        owner,
-      },
-    );
-    copied = true;
+  await pruneKbDrafts(repoPath, task, hash, logger);
+  for (const rel of files) {
+    const name = rel.slice(KB_DRAFT_DIR.length + 1);
+    await copyFileNoFollow(repoPath, rel, repoPath, `${kept}/${name}`, {
+      createParents: true,
+      owner,
+    });
   }
-  return copied ? kept : null;
+  return kept;
 }
 
 /** Drop the staging dir once its bodies have been filed.
@@ -354,10 +410,7 @@ export async function keepKbDrafts(repoPath: string, taskId: string): Promise<st
  *
  *  Best-effort: a staging dir that will not delete is untidy, never a reason to fail a
  *  knowledge base that is already written. */
-export async function discardKbDrafts(
-  repoPath: string,
-  logger?: { warn: (obj: unknown, msg?: string) => void },
-): Promise<void> {
+export async function discardKbDrafts(repoPath: string, logger?: DraftLogger): Promise<void> {
   try {
     await removeNoFollow(repoPath, KB_DRAFT_DIR, { recursive: true });
   } catch (err) {

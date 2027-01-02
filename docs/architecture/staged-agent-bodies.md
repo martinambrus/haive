@@ -30,8 +30,11 @@ a measured failure:
   stages files by name, so leftovers sit in the user's `git status` for good —
   and on a repo onboarding has to `git init` itself that step stages the whole tree with
   `git add -A` and commits every unignored draft. Apply calls `discardKbDrafts` after filing.
-  On a body failure 09_2 leaves staging in place, while 08 moves it to the ignored `.haive/kb-kept/`
-  directory on a body failure or an unsaved topic and reports the location or a move failure.
+  On a body failure 09_2 leaves staging in place. Step 08 copies unsaved drafts and failed
+  bodies for selected topics or automatic updates to `.haive/kb-kept/<task prefix>-<hash>/<attempt>/`
+  and reports the location or a copy failure. Staging remains available for replay until
+  the next dispatch clears it. Each keep retains three attempts per task and removes task
+  directories whose newest attempt is over 30 days old. Onboarding reset removes `.haive/kb-kept/`.
 
 Two steps use it: `08-knowledge-acquisition` (a whole KB per reply) and `09_2-qa-resolve`
 (`proposedWrite.contentPath`, one proposed section per answer — the second-largest emitter in

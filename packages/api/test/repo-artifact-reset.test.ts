@@ -1050,6 +1050,20 @@ describe('collectWrittenCliContent', () => {
 });
 
 describe('resetOnboardingArtifacts', () => {
+  it('removes kept drafts without removing the reroute journal or other task files', async () => {
+    const root = await repo('reset-kept-');
+    const kept = '.haive/kb-kept';
+    await mkdir(path.join(root, kept, 'task/attempt'), { recursive: true });
+    await writeFile(path.join(root, kept, 'task/attempt/topic.md'), 'Draft');
+    const journal = '.haive/kb-reroute-recovery/task.json';
+    await mkdir(path.dirname(path.join(root, journal)), { recursive: true });
+    await writeFile(path.join(root, journal), '{}');
+    const { removed } = await resetOnboardingArtifacts(root, provenance());
+    expect(removed).toContain(kept);
+    expect(await exists(root, kept)).toBe(false);
+    expect(await exists(root, journal)).toBe(true);
+  });
+
   const review = '.claude/onboarding-review.md';
   const original = '# Review\n\nReady.\n';
   const reviewHash = sha256Hex(normalizeContent(original));

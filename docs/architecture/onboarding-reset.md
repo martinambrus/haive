@@ -383,8 +383,8 @@ already-unlinked inode, which returns 200 and silently loses the edit.
 
 It is taken only for a write that lands in the ROOT — `root === anchor`, i.e. the task has no
 worktree. Most knowledge edits are on a workflow task, which does have one, and the reset never
-touches `.haive/worktrees/`: its targets are the catalog directories, `KB_DIR`, `LEARNINGS_DIR`
-and `.haive/install.json`. Claiming for those would refuse an ordinary edit whenever a reset ran,
+touches `.haive/worktrees/`: its targets are the catalog directories, `KB_DIR`, `LEARNINGS_DIR`,
+`.haive/kb-kept` and `.haive/install.json`. Claiming for those would refuse an ordinary edit whenever a reset ran,
 and refuse a reset whenever anyone was editing, over a collision that cannot happen.
 
 Where it IS taken the claim is per-REPOSITORY, so two root-level knowledge saves in one repository
