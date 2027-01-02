@@ -101,6 +101,28 @@ describe('08 global entries and descriptions', () => {
   const failure = Object.assign(new Error('private storage path'), { code: 'EIO' });
   const local = entry({ id: 'local', category: 'general', scope: 'local' });
 
+  it('keeps an unticked page when an earlier placement targets it', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const kept = 'CODING_STANDARDS.md';
+    await writeFile(path.join(kb, kept), '# Keep this');
+    await writeFile(path.join(kb, 'other.md'), '# Other');
+    const out = await apply(
+      {
+        placements: [
+          { path: 'other.md', canonical: 'CODING_STANDARDS' },
+          { path: kept, scope: 'global' },
+        ],
+      },
+      { rerouteGlobal: [] },
+    );
+
+    expect(await readFile(path.join(kb, kept), 'utf8')).toBe('# Keep this');
+    expect(await readFile(path.join(kb, 'other.md'), 'utf8')).toBe('# Other');
+    expect(out.removedPaths).toBeUndefined();
+    expect(out.degradedNote).toMatch(/other\.md.*CODING_STANDARDS\.md/);
+  });
+
   it.each(['scan failure', 'deduplicated promotion'])(
     'protects a kept re-route from a later placement after a %s',
     async (reason) => {

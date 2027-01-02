@@ -2404,13 +2404,17 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       }
     }
 
-    // An earlier placement could overwrite a later re-route before we read it.
-    // Reserve each source until its local copy has actually been removed.
-    for (const p of placements) {
-      if (!isTickedReroute(p)) continue;
-      const src = existingByPath.get(existingKbKey(p.path));
-      if (src && !handledSrc.has(src.relPath)) takenDest.add(src.relPath);
+    // A placement may precede the page it would displace, or the miner may
+    // have omitted that page entirely. Reserve every source until it leaves.
+    for (const { relPath } of existing) {
+      if (!handledSrc.has(relPath)) takenDest.add(relPath);
     }
+    const notes: string[] = [];
+    const placementConflict = (src: string, dest: string) => {
+      notes.push(
+        `Haive did not move ${codeLine(src)} because ${codeLine(dest)} is already in use.`,
+      );
+    };
 
     // 1b. Placements: move the (accurate) existing file verbatim to its slot, OR
     //     re-route a now-global file to the cross-repo KB and delete it locally.
@@ -2532,8 +2536,11 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       }
       const dest = routePlacement(p) ?? src.relPath; // null → leave in place
       if (!sanitizeKbRelPath(dest).ok) continue;
-      // A ticked source reserved its own path; staying there is its own placement.
-      if (dest !== src.relPath && takenDest.has(dest)) continue;
+      // Staying in place uses the source's own reservation.
+      if (dest !== src.relPath && takenDest.has(dest)) {
+        placementConflict(src.relPath, dest);
+        continue;
+      }
       takenDest.add(dest);
       handledSrc.add(src.relPath);
       if (dest === src.relPath) continue; // already where it belongs
@@ -2548,14 +2555,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           `${KB_DIR}/${dest}`,
           content,
           '08',
-          'replace-atomic',
+          'create-exclusive',
           carries(dest, src.relPath),
         );
         written.push({ id: src.relPath, filePath: destPath, source: 'existing' });
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
         if (recovery.canDeleteLocal) {
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
-          if (isTickedReroute(p)) takenDest.delete(src.relPath);
+          takenDest.delete(src.relPath);
           removedPaths.push(`${KB_DIR}/${src.relPath}`);
           await recordKbWrites(ctx, {
             remove: [`${KB_DIR}/${src.relPath}`],
@@ -2563,7 +2570,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           });
         }
       } catch (err) {
-        ctx.logger.warn({ err, path: p.path, dest }, 'kb placement move failed');
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+          placementConflict(src.relPath, dest);
+          continue;
+        }
+        ctx.logger.warn(
+          { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+          'kb placement move failed',
+        );
       }
     }
 
@@ -2792,7 +2806,6 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       },
       'knowledge base written',
     );
-    const notes: string[] = [];
     if (citationScanFailed) {
       notes.push('The citation scan could not be completed. Affected topics were not shared.');
     }
