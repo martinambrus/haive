@@ -52,6 +52,7 @@ export function createCodexJsonlCollector(
   /** The tool-usage tally exec-core owns for this invocation. Defaults to a private one with
    *  no workdir (only relative paths classify) for callers that never persist it. */
   toolUsage: ToolUsageTally = createToolUsageTally({ workdir: null }),
+  onResponse?: () => void,
 ): CodexJsonlCollector {
   let buffer = '';
   let eventCount = 0;
@@ -82,6 +83,22 @@ export function createCodexJsonlCollector(
 
     const type = event.type;
     if (type === 'thread.started') startedThreads++;
+    if (onResponse && (type === 'item.started' || type === 'item.completed')) {
+      const item = record(event.item);
+      if (
+        typeof item?.type === 'string' &&
+        [
+          'agent_message',
+          'command_execution',
+          'reasoning',
+          'file_change',
+          'mcp_tool_call',
+          'web_search',
+          'todo_list',
+        ].includes(item.type)
+      )
+        onResponse?.();
+    }
     if (type === 'item.completed') {
       const item = event.item as Record<string, unknown> | undefined;
       // Completed items only: every item also arrives as `item.started` first, and counting
@@ -94,6 +111,7 @@ export function createCodexJsonlCollector(
       return;
     }
     if (type === 'turn.completed') {
+      onResponse?.();
       completedTurns++;
       const u = record(event.usage);
       const input = tokenCount(u?.input_tokens);

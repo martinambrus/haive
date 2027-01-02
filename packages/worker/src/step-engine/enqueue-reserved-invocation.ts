@@ -1,3 +1,4 @@
+import { returnUnstartedNotices } from './claim-inbox.js';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger, type CliExecJobPayload } from '@haive/shared';
@@ -11,6 +12,7 @@ export async function enqueueReservedInvocation(
   db: Database,
   deps: Pick<WorkerDeps, 'enqueueCliInvocation'>,
   payload: CliExecJobPayload,
+  hasNotices = false,
 ): Promise<void> {
   try {
     await deps.enqueueCliInvocation(payload);
@@ -20,6 +22,7 @@ export async function enqueueReservedInvocation(
         .update(schema.cliInvocations)
         .set({ supersededAt: new Date() })
         .where(eq(schema.cliInvocations.id, payload.invocationId));
+      if (hasNotices) await returnUnstartedNotices(db, payload.taskId, payload.invocationId);
     } catch (releaseErr) {
       logger.warn(
         { err: serializeError(releaseErr), invocationId: payload.invocationId },

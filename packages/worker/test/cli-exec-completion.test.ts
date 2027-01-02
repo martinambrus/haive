@@ -1,3 +1,5 @@
+import * as inbox from '../src/step-engine/claim-inbox.js';
+import * as taskQueue from '../src/queues/task-queue.js';
 import {
   CommittedSnapshotError,
   isCommittedSnapshotFailure,
@@ -189,6 +191,7 @@ function fakeDb(opts: {
   noRepo?: boolean;
   finalized?: boolean;
   started?: boolean;
+  receipt?: ReturnType<typeof inbox.promptReceipt>;
   claudeKey?: boolean;
   codex?: boolean;
   museCode?: boolean;
@@ -221,6 +224,8 @@ function fakeDb(opts: {
         findFirst: async ({ where }: { where: unknown }) => ({
           id: conditionValues(where)[0],
           taskId: base.taskId,
+          taskStepId: STEP,
+          claimContext: opts.receipt,
           cliProvider: opts.museCode
             ? {
                 id: 'provider',
@@ -319,7 +324,8 @@ function fakeDb(opts: {
               .sqlToQuery(where as SQL)
               .sql.includes(`"${opts.wonDuringWait}" is null`);
           const landed =
-            start || (tableNameOf(table) === 'cli_invocations' && set.exitCode === -1)
+            start ||
+            (tableNameOf(table) === 'cli_invocations' && (set.exitCode === -1 || set.supersededAt))
               ? (start && opts.supersededBeforeStart) || budgetRefusal || lostWait
                 ? []
                 : [{ id: RUN }]
@@ -338,6 +344,9 @@ function fakeDb(opts: {
     }),
     select: () => ({
       from: () => ({
+        innerJoin: () => ({
+          where: async () => [{ userId: base.userId, stepId: 'implement', round: 2, epoch: 5 }],
+        }),
         where: (where: unknown) => ({
           limit: async () =>
             opts.knowledge && ownsKnowledge(where, opts.knowledge) ? [opts.knowledge] : [],
@@ -2261,6 +2270,59 @@ it.each([undefined, '', '   ', 'synthetic-muse-key'])(
       }
     } finally {
       vi.restoreAllMocks();
+    }
+  },
+);
+
+it.each(['pickup', 'launch', 'redelivery'] as const)(
+  'retires a stale claim prompt at %s',
+  async (phase) => {
+    const receipt = inbox.promptReceipt(
+      [{ eventId: 'event', repositoryId: 'repo', claimedAt: 'tenure', text: 'notice' }],
+      base.userId,
+      5,
+      0,
+    );
+    receipt.launching = phase === 'redelivery';
+    const { db, writes } = fakeDb({ receipt, started: receipt.launching });
+    const enqueue = vi.spyOn(taskQueue, 'enqueueAdvance').mockResolvedValue(undefined);
+    const gate = vi
+      .spyOn(configService, 'getFresh')
+      .mockResolvedValue(phase === 'pickup' ? 'false' : 'true');
+    const real = inbox.claimDelivery;
+    const delivery = vi.spyOn(inbox, 'claimDelivery').mockImplementation((...args) => {
+      const hooks = real(...args)!;
+      if (phase === 'launch') vi.spyOn(hooks, 'valid').mockResolvedValue(true);
+      return hooks;
+    });
+    stubs.executeByKind.mockRejectedValue(new inbox.StaleClaimPrompt());
+    try {
+      await handleCliExecJob(db, { ...base, kind: 'cli', agentMiningId: undefined });
+      expect(stubs.executeByKind).toHaveBeenCalledTimes(phase === 'launch' ? 1 : 0);
+      const retired = runWrites(writes).find((w) => w.set.supersededAt);
+      expect(retired?.set).toMatchObject({
+        endedAt: expect.any(Date),
+        supersededAt: expect.any(Date),
+        exitCode: -1,
+        errorMessage:
+          phase === 'redelivery'
+            ? 'CLI invocation orphaned by a worker restart (worker exited mid-run)'
+            : 'Claim prompt superseded before execution',
+      });
+      const updates = writes.filter((w) => w.table === 'task_claim_event_deliveries');
+      if (phase === 'redelivery') expect(updates).toEqual([]);
+      else
+        expect(updates).toMatchObject([
+          { tx: retired!.tx, set: { state: phase === 'pickup' ? 'disabled' : 'prompt_pending' } },
+        ]);
+      expect(stubs.publishCliExit).toHaveBeenCalledWith(RUN, -1);
+      expect(stubs.markCliParkBegin).toHaveBeenCalledWith(db, STEP);
+      expect(enqueue).toHaveBeenCalledWith(base.taskId, base.userId, 'implement', 2, 5);
+      expect(stubs.markCliParkBegin).toHaveBeenCalledBefore(enqueue);
+    } finally {
+      delivery.mockRestore();
+      enqueue.mockRestore();
+      gate.mockRestore();
     }
   },
 );

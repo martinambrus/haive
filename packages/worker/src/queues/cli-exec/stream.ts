@@ -119,6 +119,7 @@ export function createStreamJsonCollector(
   failureTextLimit = FAILURE_TEXT_LIMIT,
   options: {
     provider?: 'amp';
+    onResponse?: () => void;
     onModel?: (model: ObservedModel) => void;
     /** Amp needs EOF before result; a completed top-level assistant ends its turn. */
     onTurnEnd?: () => void;
@@ -490,6 +491,13 @@ export function createStreamJsonCollector(
           replyRefused = false;
       }
       const message = record(event.message);
+      // CLI diagnostics belong in the transcript, but only a provider reply proves handoff.
+      const providerReply =
+        message &&
+        event.error == null &&
+        message.error == null &&
+        (typeof message.model !== 'string' || !isPlaceholderModel(message.model));
+      if (providerReply) options.onResponse?.();
       const id = typeof message?.id === 'string' && message.id.trim() ? message.id : null;
       const model =
         typeof message?.model === 'string' &&

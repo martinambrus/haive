@@ -178,6 +178,13 @@ export interface PreparedInvocationSpawner {
   readonly capturesRawBytes?: boolean;
 }
 
+export type PromptEvidence = 'turn-accepted' | 'stdin-written' | 'provider-response' | 'completed';
+export interface PromptDeliveryHooks {
+  beforePromptStart?(): Promise<void>;
+  promptHandoff?(evidence: PromptEvidence): void;
+  promptNotSent?(): void;
+}
+
 export interface InvocationSinks {
   /** Header and parsed prose, in the same order as the live stream. */
   chunk(stream: 'stdout' | 'text', data: string): Promise<void>;
@@ -200,7 +207,7 @@ export interface InvocationSinks {
   phaseDeadline?(): void;
 }
 
-export interface PreparedInvocation {
+export interface PreparedInvocation extends PromptDeliveryHooks {
   spec: CliCommandSpec;
   runtime: PreparedInvocationRuntime;
   limits: {

@@ -5,7 +5,7 @@ read-only. Slice 2 (partial park) is built behind `CROSS_TASK_PARK_ENABLED` (def
 the admin card): with it on, a DAG runs the issues whose files are free and parks for the rest
 ("Partial DAG execution"), and a single-agent plan parks whole before `07` ("Single-agent park"). Slice 3
 tells a holder what later tasks changed and flags new shared files ("Holder awareness"). Slice 4
-supports facts, history and announcement publication. Agent delivery and slice 5 (requests) are pending.
+supports facts, history and announcement publication. Ordinary prompts deliver notices. Slice 5 (requests) is pending.
 
 ## The claim
 
@@ -555,11 +555,51 @@ Limits are 16 non-hotspot paths of 1,024 UTF-8 bytes each as JSON strings (inclu
 and escapes), eight named component UUIDs,
 512 UTF-8 bytes of single-line summary and 4 KiB for the framed notice.
 
-One transaction writes the source and one `pending` row per matching unreleased live peer
+One transaction writes the source and one `prompt_pending` row per matching unreleased live peer
 in either priority direction. Each row holds just the matched subset. The response reveals
 no recipients. Eight publications per sending task include zero matches. An exact replay
 returns the same acceptance without spending another slot, even after summary scrubbing.
-Excess calls get 429. No announcement reaches an agent by prompt or steer.
+Excess calls get 429. Eligible agents receive announcements in fresh prompts. Steering is pending.
+
+## Slice 4 announcements (prompt delivery)
+
+The overview and publication section describe PR 3. In PR 4a admission commits the channel as
+`prompt_pending`, so a publisher crash needs no second call. The receiver's next fresh
+ordinary workflow prompt takes up to four whole notices in address order, 8 KiB including
+separators. The 4 KiB per notice includes the fixed legend and fence. Only the original
+matched subjects still in scope are eligible. A delivery stores component names only, so a
+title two announced components share qualifies only while the receiver claims every id
+that carries it. Both tasks must still share the original owner for the summary to appear.
+
+After template identity extraction, the runner adds the notices before provider packing.
+A budget refusal retries without them. The owned invocation insert reserves the addresses,
+stores the prompt and stamps the ordered ids, digest and inbound exposure in `claim_context`.
+A lost address rolls back the insert and the runner rebuilds without it. A receiving run
+cannot announce. Pickup and launch check the projection and both fresh switches again.
+A stale queued prompt is superseded and rebuilt. An outage defers delivery and a confirmed
+disable retires unsent notices.
+The next recovery pass after switch-off retires pending notices (every 60 seconds, up to
+100 rows per pass), but any notice still pending when announcements resume is delivered.
+
+Codex app-server turn acceptance or the first real provider reply on any other transport
+records `prompted`. Without a reply, only a run that exits zero with an answer and no error
+confirms a recorded stdin write or an argv completion. That proves handoff only. A run that
+ends any other way without a reply (a nonzero exit, a provider error reported with exit zero,
+no answer, a superseded attach) returns its notices at once without spending a replay; a
+timeout with no exit code is left to recovery. Recovery
+runs before selection, at boot and every minute, up to 100 addresses per pass. It repairs
+legacy `pending` rows, leaves live runs alone and returns pre-launch failures without
+spending a replay. A crash after launch without evidence gets one replay, then
+`uncertain`. A receiver ending or changing tenure closes pending work without retargeting.
+
+PR 4b also covers DAG issue coders, reviewers and review-fix coders, workflow fan-out
+agents and Retry with AI repairs of eligible steps. A pass reads the inbox at most once.
+The 08e writer leaves notices pending because a linked writer cannot be resent. Its
+Retry with AI repairs remain eligible. Neither 11d skill sync nor its repairs take notices.
+Each fresh prompt with tools reserves its own notices. A lost agent link returns them.
+Onboarding, tool-free agents, DAG advisors, merge resolvers, the replanner, recaps,
+probes, benchmarks, release revisits and saved or replayed prompts stay out.
+Steering and retention are separate.
 
 ## Rollback
 

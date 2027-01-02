@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configService } from '@haive/shared';
@@ -6,6 +7,7 @@ import type { CliCommandSpec } from '../src/cli-adapters/types.js';
 
 const boundary = vi.hoisted(() => ({
   run: vi.fn(),
+  warn: vi.fn(),
   redis: [] as unknown[][],
   db: vi.fn(() => {
     throw new Error('unexpected database access');
@@ -15,6 +17,20 @@ const boundary = vi.hoisted(() => ({
   subscriber: null as EventEmitter | null,
   input: [] as string[],
 }));
+vi.mock('@haive/shared/logger', async (original) => {
+  const actual = await original<typeof import('@haive/shared/logger')>();
+  return {
+    ...actual,
+    logger: {
+      ...actual.logger,
+      child: (...args: Parameters<typeof actual.logger.child>) => {
+        const child = actual.logger.child(...args);
+        child.warn = boundary.warn;
+        return child;
+      },
+    },
+  };
+});
 vi.mock('../src/db.js', () => ({ getDb: boundary.db }));
 vi.mock('../src/redis.js', () => ({
   getRedis: () => ({
@@ -343,6 +359,8 @@ async function production(
   status: string[],
   policy?: 'allow' | 'forbid',
   softTimeout = false,
+  promptHandoff?: (kind: string) => void,
+  promptNotSent?: () => void,
 ) {
   const args: Parameters<typeof executeCliSpec> = [
     spec,
@@ -365,13 +383,15 @@ async function production(
     softTimeout,
     null,
   ];
-  if (policy !== undefined) args.push(undefined, { fallbackPolicy: policy } as never);
+  if (policy !== undefined || promptHandoff)
+    args.push(undefined, { fallbackPolicy: policy, promptHandoff, promptNotSent });
   return executeCliSpec(...args);
 }
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
   boundary.run.mockReset();
+  boundary.warn.mockClear();
   boundary.redis.length = 0;
   boundary.db.mockClear();
   boundary.stop.mockClear();
@@ -383,6 +403,26 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it('logs only lengths and the first mismatch when stream text diverges', async () => {
+  const stdout = jsonl(assistant, { type: 'result', subtype: 'success', result: 'ANOTHER' });
+  boundary.run.mockImplementation(async (spec: SandboxRunSpec) => {
+    spec.onStdoutChunk?.(stdout);
+    return result(stdout, 0);
+  });
+  await production(cases[0]!.spec, [], []);
+  expect(boundary.warn).toHaveBeenCalledExactlyOnceWith(
+    {
+      command: cases[0]!.spec.command,
+      resultLen: 7,
+      assistantTextLen: 6,
+      sameLength: false,
+      firstDivergeIdx: 2,
+      malformedLines: 0,
+    },
+    'stream-json result event diverges from concatenated assistant deltas',
+  );
 });
 
 describe('production parity pins', () => {
@@ -639,4 +679,275 @@ describe('new execution seams', () => {
     expect(outcome.codexAppServer?.failure?.stage).toBe('spawn');
     expect(outcome.errorMessage).toContain('codex app-server transport failed');
   });
+});
+
+it.each(['stdin-written', 'turn-accepted', 'provider-response', 'completed', 'none'])(
+  'reports prompt handoff from %s only',
+  async (kind) => {
+    const seen = vi.fn();
+    const spec =
+      kind === 'turn-accepted'
+        ? appSpec()
+        : { ...cases[0]!.spec, ...(kind === 'stdin-written' ? { stdinPrompt: 'hello' } : {}) };
+    boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+      s.onStderrChunk?.('diagnostic');
+      expect(seen).not.toHaveBeenCalled();
+      if (kind === 'turn-accepted') return appRun(s, []);
+      if (kind === 'stdin-written') s.onLifecycle?.({ type: 'stdin-written' });
+      // Local evidence needs a real answer: an empty exit 0 returns the reservation instead.
+      const output =
+        kind === 'provider-response'
+          ? jsonl(assistant)
+          : kind === 'completed' || kind === 'stdin-written'
+            ? 'done'
+            : '';
+      s.onStdoutChunk?.(output);
+      if (kind === 'stdin-written') expect(seen).not.toHaveBeenCalled();
+      return result(output, kind === 'completed' || kind === 'stdin-written' ? 0 : 1);
+    });
+    if (kind === 'completed' || kind === 'stdin-written') spec.outputFormat = undefined;
+    await production(spec, [], [], 'forbid', false, seen);
+    expect(seen.mock.calls).toEqual(kind === 'none' ? [] : [[kind]]);
+  },
+);
+
+it.each([
+  ['codex-jsonl', { type: 'item.completed', item: { type: 'command_execution' } }],
+  [
+    'antigravity-stream-json',
+    { event: 'step_update', step_update: { usage: { input_tokens: 100, output_tokens: 1 } } },
+  ],
+  ['gemini-json', { response: 'returned answer', stats: { models: {} } }],
+] as const)(
+  'uses the first structured %s response even if the run later fails',
+  async (outputFormat, event) => {
+    const seen = vi.fn();
+    boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+      const output = jsonl(event);
+      s.onStdoutChunk?.(output);
+      return result(output, 1);
+    });
+    await production(
+      { command: 'cli', args: ['prompt'], env: {}, outputFormat },
+      [],
+      [],
+      'forbid',
+      false,
+      seen,
+    );
+    expect(seen.mock.calls).toEqual([['provider-response']]);
+  },
+);
+
+const noLogin = readFileSync(
+  new URL('./fixtures/streams/claude-no-login.jsonl', import.meta.url),
+  'utf8',
+);
+
+it('keeps the Claude login diagnostic in Clean and live text without recording handoff', async () => {
+  const seen = vi.fn();
+  const diagnostic = 'Not logged in · Please run /login';
+  boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+    s.onStdoutChunk?.(noLogin);
+    return result(noLogin, 1);
+  });
+  const outcome = await production(cases[0]!.spec, [], [], 'forbid', false, seen);
+  expect(seen).not.toHaveBeenCalled();
+  expect(outcome.cleanTranscript?.segments).toMatchObject([{ kind: 'model', text: diagnostic }]);
+  expect(
+    boundary.redis.filter(([op]) => op === 'xadd').map((frame) => frame.slice(-4)),
+  ).toContainEqual(['stream', 'text', 'data', diagnostic]);
+});
+
+it.each([
+  [
+    'placeholder',
+    'claude-stream-json',
+    jsonl({ ...assistant, message: { ...assistant.message, model: '<future>' } }),
+    1,
+  ],
+  ['assistant error', 'claude-stream-json', jsonl({ ...assistant, error: 'server_error' }), 1],
+  [
+    'failed turn',
+    'codex-jsonl',
+    jsonl(
+      { type: 'error', message: 'failed' },
+      { type: 'turn.failed', error: { message: 'failed' } },
+    ),
+    1,
+  ],
+  [
+    'failed result with usage',
+    'antigravity-stream-json',
+    jsonl({ event: 'result', result: { status: 'ERROR', usage: { input_tokens: 10 } } }),
+    1,
+  ],
+  [
+    'failed step',
+    'antigravity-stream-json',
+    jsonl({
+      event: 'step_update',
+      step_update: { state: 'ERROR', text_delta: 'failed', usage: { input_tokens: 10 } },
+    }),
+    1,
+  ],
+] as const)('does not count %s as argv handoff', async (_, outputFormat, output, exitCode) => {
+  const seen = vi.fn();
+  boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+    s.onStdoutChunk?.(output);
+    return result(output, exitCode);
+  });
+  await production({ ...cases[0]!.spec, outputFormat }, [], [], 'forbid', false, seen);
+  expect(seen).not.toHaveBeenCalled();
+});
+
+it.each([{ status: 'ERROR' }, { error: 'failed' }])(
+  'accepts an Antigravity answer alongside %o without recording handoff',
+  async (failure) => {
+    const seen = vi.fn();
+    const output = jsonl(
+      { event: 'step_update', step_update: { state: 'ERROR', text_delta: 'diagnostic' } },
+      { event: 'result', result: { ...failure, response: 'ANSWER', usage: { input_tokens: 10 } } },
+    );
+    boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+      s.onStdoutChunk?.(output);
+      return result(output, 0);
+    });
+    const spec = { ...cases[0]!.spec, outputFormat: 'antigravity-stream-json' as const };
+    const outcome = await production(spec, [], [], 'forbid', false, seen);
+    expect(outcome).toMatchObject({ exitCode: 0, rawOutput: 'ANSWER', errorMessage: null });
+    expect(outcome.cleanTranscript?.segments).toMatchObject([
+      { kind: 'model', text: 'diagnostic' },
+    ]);
+    expect(seen).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { name: 'Claude', spec: { ...cases[0]!.spec, stdinPrompt: 'prompt' }, output: jsonl(assistant) },
+  {
+    name: 'steerable Claude',
+    spec: { ...cases[0]!.spec, stdinInitial: 'prompt', steerable: true },
+    output: jsonl(assistant),
+  },
+  { name: 'Codex exec', spec: cases[1]!.spec, output: cases[1]!.stdout },
+  { name: 'Antigravity', spec: cases[2]!.spec, output: cases[2]!.stdout },
+])(
+  'records the first $name stdin reply before exit, even on a later failure',
+  async ({ spec, output }) => {
+    const seen = vi.fn();
+    const refused = vi.fn();
+    boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+      s.onLifecycle!({ type: 'stdin-written' });
+      expect(seen).not.toHaveBeenCalled();
+      s.onStdoutChunk?.(output);
+      expect(seen.mock.calls).toEqual([['provider-response']]);
+      return result(output, 1);
+    });
+    await production(spec, [], [], 'forbid', false, seen, refused);
+    expect(seen.mock.calls).toEqual([['provider-response']]);
+    expect(refused).not.toHaveBeenCalled();
+  },
+);
+
+it('checks the final Gemini stdin response before returning a failed run’s reservation', async () => {
+  const seen = vi.fn();
+  const refused = vi.fn();
+  const { spec, stdout } = cases[3]!;
+  boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+    s.onLifecycle!({ type: 'stdin-written' });
+    s.onStdoutChunk?.(stdout);
+    return result(stdout, 1);
+  });
+  await production(spec, [], [], 'forbid', false, seen, refused);
+  expect(seen.mock.calls).toEqual([['provider-response']]);
+  expect(refused).not.toHaveBeenCalled();
+});
+
+it('returns a stdin reservation after a Claude login diagnostic and exit 1', async () => {
+  const seen = vi.fn();
+  const refused = vi.fn();
+  boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+    s.onLifecycle!({ type: 'stdin-written' });
+    s.onStdoutChunk?.(noLogin);
+    expect(seen).not.toHaveBeenCalled();
+    return result(noLogin, 1);
+  });
+  await production(
+    { ...cases[0]!.spec, stdinPrompt: 'prompt' },
+    [],
+    [],
+    'forbid',
+    false,
+    seen,
+    refused,
+  );
+  expect(seen).not.toHaveBeenCalled();
+  expect(refused).toHaveBeenCalledOnce();
+});
+
+it.each([
+  {
+    name: 'an Antigravity ERROR result',
+    spec: cases[2]!.spec,
+    output: jsonl({ event: 'result', result: { status: 'ERROR', response: '' } }),
+  },
+  { name: 'empty Antigravity output', spec: cases[2]!.spec, output: '' },
+  {
+    name: 'a steerable Claude is_error result',
+    spec: { ...cases[0]!.spec, stdinInitial: 'prompt', steerable: true },
+    output: jsonl({
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      terminal_reason: 'api_error',
+      result: 'API Error: The response stopped arriving.',
+    }),
+  },
+])('returns a stdin reservation after $name and exit 0', async ({ spec, output }) => {
+  const seen = vi.fn();
+  const refused = vi.fn();
+  boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+    s.onLifecycle!({ type: 'stdin-written' });
+    s.onStdoutChunk?.(output);
+    return result(output, 0);
+  });
+  await production(spec, [], [], 'forbid', false, seen, refused);
+  expect(seen).not.toHaveBeenCalled();
+  expect(refused).toHaveBeenCalledOnce();
+});
+
+it('returns an argv reservation after a superseded exit 0', async () => {
+  const seen = vi.fn();
+  const refused = vi.fn();
+  boundary.run.mockImplementation(async () => result('', 0, false, 'superseded by a newer run'));
+  await production(
+    { ...cases[0]!.spec, outputFormat: undefined },
+    [],
+    [],
+    'forbid',
+    false,
+    seen,
+    refused,
+  );
+  expect(seen).not.toHaveBeenCalled();
+  expect(refused).toHaveBeenCalledOnce();
+});
+
+it.each([1, 125, 97, 98])('refunds stdin written before startup failure %i', async (exitCode) => {
+  for (const spec of [
+    cases[1]!.spec,
+    { ...cases[0]!.spec, stdinPrompt: 'prompt' },
+    { ...cases[0]!.spec, stdinInitial: 'prompt', steerable: true },
+  ]) {
+    const seen = vi.fn();
+    const refused = vi.fn();
+    boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+      s.onLifecycle!({ type: 'stdin-written' });
+      return result('', exitCode);
+    });
+    await production(spec, [], [], 'forbid', false, seen, refused);
+    expect(seen, spec.command).not.toHaveBeenCalled();
+    expect(refused, spec.command).toHaveBeenCalledOnce();
+  }
 });

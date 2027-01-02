@@ -162,10 +162,19 @@ describe('learned guidance reaches the singleton dispatch it records', () => {
         node.left.getText(source) === 'prompt',
     );
     expect(writes.length).toBeGreaterThan(0);
+    // The claim-notice retry loop rebuilds the prompt from a const copy taken after augmentation.
+    // A copy taken before it (the plan chat's base prompt) never counts as derived.
+    const augment = find(phase, callsTo('augmentSingletonPrompt'))[0]!;
+    const names = new Set([
+      'prompt',
+      ...constCopiesOf('prompt')
+        .filter((copy) => copy.pos > augment.end)
+        .map((copy) => copy.name.getText(source)),
+    ]);
     for (const write of writes) {
       const reads = find(
         write.right,
-        (node): node is ts.Identifier => ts.isIdentifier(node) && node.text === 'prompt',
+        (node): node is ts.Identifier => ts.isIdentifier(node) && names.has(node.text),
       );
       expect(reads, write.getText(source)).not.toHaveLength(0);
     }
@@ -178,6 +187,21 @@ describe('learned guidance reaches the singleton dispatch it records', () => {
     expect(insert.arguments[2]!.getText(source)).toBe(IDENTITY.taskStepId);
     const row = props(insert.arguments[4], source);
     expect(row.taskStepId).toBe(IDENTITY.taskStepId);
-    expect(row.prompt).toBe('plan.effectivePrompt ?? unsealPersonaMarkers(prompt)');
+    // A const alias of the plan keeps its narrowed type inside the insert closure.
+    const owners = ['plan', ...constCopiesOf('plan').map((copy) => copy.name.getText(source))];
+    const owner = String(row.prompt).split('.')[0]!;
+    expect(owners).toContain(owner);
+    expect(row.prompt).toBe(`${owner}.effectivePrompt ?? unsealPersonaMarkers(prompt)`);
   });
+
+  function constCopiesOf(name: string): ts.VariableDeclaration[] {
+    return find(
+      phase,
+      (node): node is ts.VariableDeclaration =>
+        ts.isVariableDeclaration(node) &&
+        node.initializer?.getText(source) === name &&
+        ts.isVariableDeclarationList(node.parent) &&
+        (node.parent.flags & ts.NodeFlags.Const) !== 0,
+    );
+  }
 });

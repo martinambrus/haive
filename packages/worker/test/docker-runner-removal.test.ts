@@ -16,7 +16,9 @@ vi.mock('node:child_process', () => ({
     if (args[0] === 'volume' && args[1] === 'rm') {
       child.kill.mockImplementationOnce(() => child.emit('close', null));
     } else {
-      queueMicrotask(() => child.emit('close', args[0] === 'rm' ? h.removeCode : null));
+      queueMicrotask(() =>
+        child.emit('close', args[0] === 'rm' ? h.removeCode : args[0] === 'create' ? 0 : null),
+      );
     }
     return child;
   },
@@ -44,4 +46,19 @@ it.each([0, 1])('reports removal outcome after a lost Docker client, rm exit %s'
     containerRemoval: code === 0 ? 'gone' : 'unknown',
   });
   expect(h.calls.at(-1)?.slice(0, 2)).toEqual(['rm', '-f']);
+});
+
+it('removes a prepared container before start if the prompt is no longer authorized', async () => {
+  h.calls.length = 0;
+  h.removeCode = 0;
+  await expect(
+    defaultDockerRunner.run({
+      image: 'fixture',
+      cmd: ['cli'],
+      beforePromptStart: async () => {
+        throw new Error('stale');
+      },
+    }),
+  ).rejects.toThrow('stale');
+  expect(h.calls.map((args) => args[0])).toEqual(['create', 'rm']);
 });

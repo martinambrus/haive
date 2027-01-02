@@ -691,7 +691,7 @@ export const defaultDockerRunner: DockerRunner = {
 
     // Plain path: a single `docker run`. `-i` keeps the container's stdin open
     // (no `-t`: NDJSON wants a clean pipe).
-    if (!opts.connectNetworks?.length && !opts.guardCreate) {
+    if (!opts.connectNetworks?.length && !opts.guardCreate && !opts.beforePromptStart) {
       const runArgs = ['run', '--rm'];
       if (attachStdin) runArgs.push('-i');
       runArgs.push('--name', name, ...flagArgs, opts.image, ...opts.cmd);
@@ -753,6 +753,14 @@ export const defaultDockerRunner: DockerRunner = {
       });
       if (connected.exitCode !== 0) {
         return { ...connected, containerRemoval: await forceRemove() };
+      }
+    }
+    if (opts.beforePromptStart) {
+      try {
+        await opts.beforePromptStart();
+      } catch (error) {
+        await forceRemove();
+        throw error;
       }
     }
     const startArgs = ['start', '--attach'];

@@ -1,3 +1,4 @@
+import { PromptBudgetExceededError } from '@haive/shared/step';
 import type { ClaimContext, ClaimDispatch } from '@haive/shared/task-claims';
 import {
   assertMuseCodeDispatchAvailable,
@@ -201,6 +202,8 @@ export interface DispatchPlan {
 
 export interface DispatchRequest {
   claimDispatch?: ClaimDispatch;
+  /** Let the caller remove notices before sacrificing any instructions or changing providers. */
+  hasClaimNotices?: boolean;
   snapshotRef?: CommittedSnapshotRef | null;
   baseSnapshotRef?: CommittedSnapshotRef | null;
   promptBudget?: {
@@ -1023,7 +1026,11 @@ export function resolveDispatch(req: DispatchRequest): DispatchPlan {
     } catch (err) {
       // An explicit pick keeps its failure visible; a plain error is a bug and stays fatal;
       // the first cause is rethrown when nothing builds.
-      if (!(err instanceof ProviderBuildError)) throw err;
+      if (
+        !(err instanceof ProviderBuildError) ||
+        (req.hasClaimNotices && err instanceof PromptTooLargeError)
+      )
+        throw err;
       // Task setup may have skipped plugins for Muse; silently running another CLI would
       // contradict that context. Its bounded requests must refuse even for an implicit pick.
       if (provider.id === preferredId || provider.name === 'muse-code') throw err;
@@ -1235,10 +1242,12 @@ function buildCliSidePlan(
       const overhead = effectivePrompt.length - sourcePrompt.length;
       sourcePrompt = req.promptBudget.repack(limit - overhead);
       effectivePrompt = adaptPrompt(sourcePrompt, rulesText, houseBlock);
-      if (effectivePrompt.length > limit)
-        throw new Error(
+      if (effectivePrompt.length > limit) {
+        const Refusal = req.hasClaimNotices ? PromptBudgetExceededError : Error;
+        throw new Refusal(
           `The prompt exceeds its input budget after reserving output and dispatch instructions (${effectivePrompt.length} > ${limit}; source ${sourcePrompt.length}, overhead ${overhead}).`,
         );
+      }
     }
     let agentRules = rules.stamp;
     let houseRules = house.stamp;
@@ -1260,7 +1269,7 @@ function buildCliSidePlan(
         // An argv-only adapter must never fail just because rules push a prompt
         // that fits past that limit: drop the advisory, house rules, then agent rules.
         // This pre-budget contract applies to required steps too; input that still cannot fit fails.
-        if (!(err instanceof PromptTooLargeError)) throw err;
+        if (req.hasClaimNotices || !(err instanceof PromptTooLargeError)) throw err;
         if (toolchainFact) {
           toolchainFact = null;
         } else if (houseBlock !== null) {

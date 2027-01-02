@@ -36,7 +36,9 @@ describe('announcement protocol', () => {
     });
     expect(announcementTool).toMatchObject({
       name: 'announce',
+      description: expect.stringMatching(/4 KiB.*legend.*fence/),
       inputSchema: {
+        description: expect.stringMatching(/4 KiB.*legend.*fence/),
         additionalProperties: false,
         properties: { paths: { maxItems: 16 }, componentIds: { maxItems: 8 } },
       },
@@ -242,7 +244,7 @@ it('publishes the matched subsets together, with no prose on a receiver or in th
     '["a"]',
     '["Orders"]',
     false,
-    'pending',
+    'prompt_pending',
     false,
     'event',
     'later',
@@ -250,7 +252,7 @@ it('publishes the matched subsets together, with no prose on a receiver or in th
     '[]',
     '["Orders"]',
     false,
-    'pending',
+    'prompt_pending',
     false,
   ]);
   expect(log.filter((q) => q.includes(' for ')).map((q) => q.match(/from "(\w+)"/)?.[1])).toEqual([

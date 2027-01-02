@@ -1067,6 +1067,10 @@ const SCANNED_PROMPT_EXPORTS = [
  * waves, then dag-executor's direct dispatches were each found one review at a time.
  */
 const NOT_A_DISPATCHED_PROMPT: Record<string, string> = {
+  'queues/cli-exec/failure-class.ts#STALE_CLAIM_PROMPT':
+    'the stored error text of a superseded claim-notice invocation; builds no prompt and performs no dispatch',
+  'step-engine/claim-inbox.ts#promptReceipt':
+    'builds the claim_context receipt stamped on an invocation row; the notice text itself comes from the fenced renderer in @haive/shared task-claim-prompt',
   'step-engine/steps/onboarding/_kb-prompt.ts#kbFilesPrompt':
     'fenced KB-list fragment used by the registered onboarding builders; hostile metadata controls live in qa-step, skill-required-domains and skill-repair tests',
   'benchmark/capture-invariants.ts#assertCapturePrompt':

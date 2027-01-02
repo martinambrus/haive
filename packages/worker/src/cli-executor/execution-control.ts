@@ -28,6 +28,8 @@ export type ExecutionLifecycleEvent =
   | { type: 'exit'; exitCode: number | null; timedOut: boolean };
 
 export interface ExecutionControl {
+  /** Revalidate a queued prompt after setup, immediately before starting its container. */
+  beforePromptStart?(): Promise<void>;
   /** Called before UTF-8 decoding. The receiver must copy any bytes it retains. */
   onOutputBytes?(stream: 'stdout' | 'stderr', bytes: Buffer): void;
   onLifecycle?(event: ExecutionLifecycleEvent): void;

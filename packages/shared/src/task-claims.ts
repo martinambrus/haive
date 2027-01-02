@@ -1,4 +1,7 @@
+export * from './task-claim-prompt.js';
 export {
+  ANNOUNCEMENT_LIMITS,
+  announcementGate,
   announcementTool,
   announcementsEnabled,
   admitAnnouncement,

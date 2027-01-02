@@ -94,17 +94,54 @@ export async function executePreparedInvocation(
   return executeKernel(input);
 }
 
+interface KernelObservations {
+  record?: TransportPolicyRecord;
+  resultError?: boolean;
+  stdinWritten?: boolean;
+}
+
 /** Attaches the verified transport policy record, when the invocation had one, to whichever outcome
  *  the body returns. An unstamped invocation's outcome object is untouched. */
 async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcome> {
-  const holder: { record?: TransportPolicyRecord } = {};
+  const holder: KernelObservations = {};
+  // The token prelude can write stdin even for argv delivery. Classify by the actual
+  // prompt transport, including the recursive Codex exec fallback.
+  const argv =
+    !input.spec.codexAppServer && !input.spec.stdinInitial && input.spec.stdinPrompt === undefined;
+  let observed = false;
+  const handoff = input.promptHandoff;
+  if (handoff)
+    input = {
+      ...input,
+      promptHandoff: (kind) => {
+        if (observed) return;
+        observed = true;
+        handoff(kind);
+      },
+    };
   const outcome = await executeKernelBody(input, holder);
+  // Gemini reports its response only during final parsing. Wait for that before
+  // returning a failed run's reservation or falling back to local delivery evidence.
+  if (!input.spec.codexAppServer && !observed && outcome.exitCode !== null) {
+    // Local evidence counts only for a run that answered. Antigravity reports provider
+    // failures with exit 0 and no answer, Claude can exit 0 with is_error, and a superseded
+    // attach exits 0 too: each returns the reservation, since a bounded replay is better
+    // than a notice lost on a run that never answered.
+    const answered =
+      outcome.exitCode === 0 &&
+      !outcome.errorMessage &&
+      !holder.resultError &&
+      !!outcome.rawOutput?.trim();
+    if (!answered) input.promptNotSent?.();
+    else if (holder.stdinWritten) input.promptHandoff?.('stdin-written');
+    else if (argv) input.promptHandoff?.('completed');
+  }
   return holder.record ? { ...outcome, transportPolicy: holder.record } : outcome;
 }
 
 async function executeKernelBody(
   input: PreparedInvocation,
-  holder: { record?: TransportPolicyRecord },
+  holder: KernelObservations,
 ): Promise<ExecutionOutcome> {
   const { runtime, sinks, signal } = input;
   if (sinks.raw && runtime.spawner.publishesRawOutput) {
@@ -199,9 +236,17 @@ async function executeKernelBody(
   // as a dedicated `text` frame so the terminal viewer's Clean tab can render
   // readable output instead of the raw NDJSON. Live runs only (needs an
   // invocation stream); replay reuses the persisted rawOutput.
+  const onProviderResponse =
+    !mergedSpec.codexAppServer && input.promptHandoff
+      ? () => input.promptHandoff?.('provider-response')
+      : undefined;
   const onProseText = (text: string) => {
     cleanBuf.pushModel(text);
     void sinks.chunk('text', text);
+  };
+  const onReplyText = (text: string) => {
+    if (text) onProviderResponse?.();
+    onProseText(text);
   };
   // codex's app-server speaks JSON-RPC on the CLI's own stdin and stdout, so one session both drives
   // the turn and parses its output. Built before the steer forwarder, which delivers steers through
@@ -228,7 +273,10 @@ async function executeKernelBody(
         // and the app-server exits on EOF.
         onTurnCompleted: finishInput,
         onTurnSent: sinks.turnSent,
-        onTurnAccepted: sinks.turnAccepted,
+        onTurnAccepted: () => {
+          sinks.turnAccepted?.();
+          input.promptHandoff?.('turn-accepted');
+        },
         onMcpStartupFailed: sinks.mcpStartFailed,
         onModel: sinks.model,
         onSteerConsumed: (steerId) => {
@@ -304,21 +352,23 @@ async function executeKernelBody(
     undefined,
     {
       provider: mergedSpec.streamJsonProvider,
+      onResponse: onProviderResponse,
       onTurnEnd: runtime.input.onResult || steer ? finishInput : undefined,
       onModel: sinks.model,
     },
   );
   // JSONL collectors share live prose and usage plumbing; each owns its terminal contract.
   const codexCollector =
-    outputFormat === 'codex-jsonl' ? createCodexJsonlCollector(onProseText, toolUsage) : null;
+    outputFormat === 'codex-jsonl'
+      ? createCodexJsonlCollector(onReplyText, toolUsage, onProviderResponse)
+      : null;
   const museCollector =
-    outputFormat === 'muse-code-jsonl' ? createMuseCodeCollector(onProseText) : null;
-  const jsonlCollector =
-    museCollector ??
-    codexCollector ??
-    (outputFormat === 'antigravity-stream-json'
-      ? createAntigravityStreamCollector(onProseText, toolUsage)
-      : null);
+    outputFormat === 'muse-code-jsonl' ? createMuseCodeCollector(onReplyText) : null;
+  const antigravityCollector =
+    outputFormat === 'antigravity-stream-json'
+      ? createAntigravityStreamCollector(onProseText, toolUsage, onProviderResponse)
+      : null;
+  const jsonlCollector = museCollector ?? codexCollector ?? antigravityCollector;
   const jsonlCliName = museCollector
     ? 'muse-code'
     : outputFormat === 'antigravity-stream-json'
@@ -373,12 +423,23 @@ async function executeKernelBody(
   };
   if (input.supervision || input.limits.deadline)
     signal?.addEventListener('abort', stopInput, { once: true });
+  // Docker can accept bytes into its local pipe before the container or its CLI starts.
   let result: CliExecutionResult;
   try {
     result = await runtime.spawner(
       mergedSpec,
       {
         timeoutMs,
+        ...(input.beforePromptStart ? { beforePromptStart: input.beforePromptStart } : {}),
+        ...(input.promptHandoff &&
+        !appServer &&
+        (mergedSpec.stdinInitial || mergedSpec.stdinPrompt !== undefined)
+          ? {
+              onLifecycle(event) {
+                if (event.type === 'stdin-written') holder.stdinWritten = true;
+              },
+            }
+          : {}),
         onStdoutChunk: wrapRaw('stdout', (chunk: string) => {
           streamBuf.push(chunk);
           if (appServer) appServer.onChunk(chunk);
@@ -559,6 +620,7 @@ async function executeKernelBody(
       };
     }
 
+    if (containerNeverStarted || isPreTurnFailure(failure)) input.promptNotSent?.();
     const text = appServer.getResult();
     const turnStatus = appServer.getTurnStatus();
     const turnError = appServer.getTurnError();
@@ -619,6 +681,7 @@ async function executeKernelBody(
       sinks.model({ channel: 'billed', model, source: 'muse-code-jsonl' });
   }
   if (jsonlCollector && (museCollector || jsonlCollector.isJsonl())) {
+    holder.resultError = antigravityCollector?.hadResultError();
     const jsonlText = jsonlCollector.getResult();
     const tokenUsage = withAutoCompactWindow(jsonlCollector.getTokenUsage(), mergedSpec);
     // A failed codex turn is judged by its own event, and only on a failing exit: a run Haive
@@ -713,7 +776,6 @@ async function executeKernelBody(
     // synthesis is dropping/duplicating content (a binary bug). Identical
     // payloads mean the model itself produced what we got.
     if (assistantText.length > 0 && assistantText !== streamResult) {
-      const sameLength = streamResult.length === assistantText.length;
       let firstDivergeIdx = -1;
       const minLen = Math.min(streamResult.length, assistantText.length);
       for (let i = 0; i < minLen; i++) {
@@ -723,22 +785,16 @@ async function executeKernelBody(
         }
       }
       if (firstDivergeIdx === -1) firstDivergeIdx = minLen;
+      // Lengths and the first differing index only: either text can repeat another task's
+      // announcement summary or repository content, so neither goes to the log.
       log.warn(
         {
           command: spec.command,
           resultLen: streamResult.length,
           assistantTextLen: assistantText.length,
-          sameLength,
+          sameLength: streamResult.length === assistantText.length,
           firstDivergeIdx,
           malformedLines,
-          resultSnippet: streamResult.slice(
-            Math.max(0, firstDivergeIdx - 40),
-            firstDivergeIdx + 40,
-          ),
-          assistantSnippet: assistantText.slice(
-            Math.max(0, firstDivergeIdx - 40),
-            firstDivergeIdx + 40,
-          ),
         },
         'stream-json result event diverges from concatenated assistant deltas',
       );
@@ -845,6 +901,7 @@ async function executeKernelBody(
     // ignored flag, crash output) falls through to the legacy plain return.
     const extracted = extractGeminiJsonOutput(result.stdout);
     if (extracted) {
+      if (extracted.responseText) onProviderResponse?.();
       for (const model of extracted.models)
         sinks.model?.({ channel: 'used', model, source: 'gemini-stats' });
       return {

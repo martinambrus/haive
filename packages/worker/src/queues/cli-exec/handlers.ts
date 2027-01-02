@@ -1,3 +1,4 @@
+import { claimDelivery, StaleClaimPrompt } from '../../step-engine/claim-inbox.js';
 import {
   assertMuseCodeDispatchAvailable,
   assertMuseCodeProviderAvailable,
@@ -157,7 +158,7 @@ import {
   recordCodexAppServerRuntimeFailure,
 } from '../../cli-adapters/codex-app-server-verdict.js';
 import { foldCliParkOnResume, markCliParkBegin } from '../cli-park-timing.js';
-import { supersedeDeadTaskRuns } from '../task-queue.js';
+import { enqueueAdvance, supersedeDeadTaskRuns } from '../task-queue.js';
 import { pruneJobSchedulers } from '../job-scheduler-prune.js';
 import { agentRulesOf } from '../../orchestrator/agent-rules.js';
 import { houseRulesOf } from '../../orchestrator/house-rules.js';
@@ -364,6 +365,8 @@ async function readCliInvocation(db: Database, invocationId: string) {
     columns: {
       id: true,
       taskId: true,
+      taskStepId: true,
+      claimContext: true,
       startedAt: true,
       endedAt: true,
       supersededAt: true,
@@ -732,6 +735,21 @@ async function runCliExecJob(
     );
   }
 
+  const delivery = claimDelivery(db, row);
+  async function rebuildPrompt() {
+    const retired = await delivery?.retire();
+    if (!retired) return;
+    await publishCliExit(row.id, -1);
+    if (row.taskStepId) await markCliParkBegin(db, row.taskStepId);
+    const { target } = retired;
+    if (target)
+      await enqueueAdvance(row.taskId, target.userId, target.stepId, target.round, target.epoch);
+  }
+  if (delivery) {
+    if (invocationHasOtherHolder(row.id)) return;
+    if (!(await delivery.valid())) return rebuildPrompt();
+  }
+
   // Decided with the prompt at dispatch, recorded when the run starts: a job that never starts was
   // given nothing.
   const agentRules = agentRulesOf(payload.spec);
@@ -819,7 +837,7 @@ async function runCliExecJob(
     }
     startedAt = Date.now();
     const result = await measureKnowledgeRun(db, payload, () =>
-      executeByKind(db, payload, deps, secrets),
+      executeByKind(db, payload, deps, secrets, delivery).finally(() => delivery?.flush()),
     );
     const durationMs = Date.now() - startedAt;
 
@@ -943,6 +961,7 @@ async function runCliExecJob(
       requestUsage: result.requestUsage ?? unknownRequestUsage(),
     };
   } catch (err) {
+    if (err instanceof StaleClaimPrompt) return rebuildPrompt();
     if (err instanceof CodexLoginBusyError && expired) err = timeout();
     if (err instanceof CodexLoginBusyError) {
       // A sibling won during preparation, or the token aged into range. Undo

@@ -714,6 +714,8 @@ describe('request single source (structural)', () => {
         'integrations',
         'promptStepPersonaIds',
         'houseRules',
+        // Claim notices ride only on workflow prompts; benchmark preparation never carries one.
+        'hasClaimNotices',
       ].sort(),
     );
   });

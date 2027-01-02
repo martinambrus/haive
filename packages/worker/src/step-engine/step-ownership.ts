@@ -190,13 +190,17 @@ export async function appendInvocationStepWarning(
 /** Hold a pass's row for the rest of a transaction while it is still the pass's own; false once a
  *  Retry, a Skip or a Stop took it, or a fenced pass's task moved to a newer epoch. A Retry writes
  *  the steps before the task's epoch, so a hand-off fenced on the epoch alone can land inside one. */
-export async function lockOwnedStep(db: Database | DbHandle, id: string): Promise<boolean> {
+export async function lockOwnedStep(
+  db: Database | DbHandle,
+  id: string,
+  strength: 'update' | 'no key update' = 'update',
+): Promise<boolean> {
   return withPassFence(db, async (handle, fence) => {
     const [row] = await handle
       .select({ id: schema.taskSteps.id, taskId: schema.taskSteps.taskId })
       .from(schema.taskSteps)
       .where(owned(id))
-      .for('update');
+      .for(strength);
     return row !== undefined && (await passHoldsTask(handle, row.taskId, fence));
   });
 }
@@ -207,13 +211,19 @@ export async function assertOwnsStep(db: Database | DbHandle, id: string): Promi
   if (!(await lockOwnedStep(db, id))) throw new StepSupersededError(id);
 }
 
+export type RunGuard = (
+  tx: DbHandle,
+  run: typeof schema.cliInvocations.$inferSelect,
+) => Promise<void>;
+
 /** Record a run for a pass's own row, only while the row is still the pass's own. The insert goes
  *  before the lock, as a Retry takes runs before steps: it can wait on a run the Retry supersedes. */
 export async function insertOwnedRun(
   db: Database | DbHandle,
   stepRowId: string,
   values: typeof schema.cliInvocations.$inferInsert,
-  guard?: (tx: DbHandle, run: typeof schema.cliInvocations.$inferSelect) => Promise<void>,
+  guard?: RunGuard,
+  afterOwnership?: RunGuard,
 ): Promise<typeof schema.cliInvocations.$inferSelect> {
   return db.transaction(async (tx) => {
     const [run] = await tx
@@ -222,7 +232,14 @@ export async function insertOwnedRun(
       .returning();
     if (!run) throw new Error(`failed to insert a cli_invocations row for task step ${stepRowId}`);
     if (guard) await guard(tx, run);
-    else await assertOwnsStep(tx, stepRowId);
+    else {
+      // Sibling inserts each hold KEY SHARE through the step foreign key. Upgrading
+      // both to UPDATE can deadlock. NO KEY UPDATE still excludes every step writer.
+      const parallel = values.mode === 'dag_parallel' || values.mode === 'agent_mining';
+      if (!(await lockOwnedStep(tx, stepRowId, parallel ? 'no key update' : 'update')))
+        throw new StepSupersededError(stepRowId);
+    }
+    await afterOwnership?.(tx, run);
     return run;
   });
 }

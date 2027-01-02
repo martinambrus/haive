@@ -33,6 +33,8 @@ export interface AntigravityStreamCollector {
   /** Why there is no usable answer: the result's own error, or a generic
    *  premature-end. Null when a result exists. */
   getNoResultReason: () => string | null;
+  /** An error can accompany a usable answer, so handoff needs a separate signal. */
+  hadResultError: () => boolean;
   getMalformedLineCount: () => number;
   getEventCount: () => number;
   getToolUsage: () => InvocationToolUsage;
@@ -62,6 +64,7 @@ function usageFrom(raw: unknown): CliTokenUsage | null {
 export function createAntigravityStreamCollector(
   onText?: (text: string) => void,
   toolUsage: ToolUsageTally = createToolUsageTally({ workdir: null }),
+  onResponse?: () => void,
 ): AntigravityStreamCollector {
   let buffer = '';
   let eventCount = 0;
@@ -72,6 +75,7 @@ export function createAntigravityStreamCollector(
   // replaces the running sum but cannot say how large any one request was.
   let peakPrompt = 0;
   let errorText: string | null = null;
+  let resultError = false;
 
   function processLine(line: string): void {
     const trimmed = line.trim();
@@ -89,13 +93,16 @@ export function createAntigravityStreamCollector(
 
     if (event.event === 'step_update') {
       const step = event.step_update as Record<string, unknown> | undefined;
+      const failed = step?.state === 'ERROR' || !!step?.error;
       if (step && typeof step.text_delta === 'string' && step.text_delta.length > 0) {
+        if (!failed) onResponse?.();
         onText?.(step.text_delta);
       }
       // A step's usage is one request's; the result's total supersedes the running sum.
       if (step && !response) {
         const request = usageFrom(step.usage);
         if (request) {
+          if (!failed) onResponse?.();
           const prompt = request.inputTokens + (request.cacheReadTokens ?? 0);
           peakPrompt = Math.max(peakPrompt, prompt);
           const summed = sumTokenUsage(usage, request);
@@ -116,6 +123,8 @@ export function createAntigravityStreamCollector(
       if (typeof r.error === 'string' && r.error.length > 0) errorText = r.error;
       if (typeof r.response === 'string' && r.response.length > 0) response = r.response;
       else if (r.status === 'ERROR' && !errorText) errorText = 'antigravity reported ERROR';
+      resultError = r.status === 'ERROR' || !!r.error;
+      if (!resultError && (total || response)) onResponse?.();
     }
   }
 
@@ -127,6 +136,7 @@ export function createAntigravityStreamCollector(
       for (const line of lines) processLine(line);
     },
     getResult: () => response,
+    hadResultError: () => resultError,
     isJsonl: () => eventCount > 0,
     getEventCount: () => eventCount,
     getTokenUsage: () => usage,

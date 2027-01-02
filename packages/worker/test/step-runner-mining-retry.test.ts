@@ -1,3 +1,12 @@
+import { claimDelivery, ClaimReservationMiss } from '../src/step-engine/claim-inbox.js';
+import { STALE_CLAIM_PROMPT } from '../src/queues/cli-exec/failure-class.js';
+import {
+  checkReceipt,
+  notice,
+  originalPrompts,
+  switches,
+  watchInbox,
+} from './support/claim-receipt.js';
 const observeSwitch = vi.hoisted(() => ({ enabled: true }));
 vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) => ({
   ...(await original<object>()),
@@ -148,6 +157,7 @@ interface MockState {
   invocationRows?: {
     id: string;
     prompt: string;
+    claimContext?: { inboundExposed: boolean };
     truncationRetry?: boolean;
     errorMessage?: string | null;
     startedAt?: Date | null;
@@ -720,8 +730,10 @@ function run(
   enqueued: CliExecJobPayload[],
   providers: CliProviderRecord[] = [makeProvider()],
   capturePreparedDispatch?: import('../src/step-engine/dispatch-preparation.js').PreparedDispatchObserver,
+  epoch?: number,
 ) {
   return advanceStep({
+    epoch,
     capturePreparedDispatch,
     db,
     taskId: 'task-1',
@@ -1479,6 +1491,22 @@ describe('a mining agent orphaned by a worker restart', () => {
       (u) => u.table === 'task_step_agent_minings' && u.status === 'pending',
     );
     expect(reroll?.attempts).toBe(3);
+  });
+
+  it('rebuilds a discarded claim prompt after preparation without spending an attempt', async () => {
+    const state = stuck(new Date());
+    Object.assign(state.invocationRows![0]!, {
+      exitCode: -1,
+      errorMessage: STALE_CLAIM_PROMPT,
+      supersededAt: new Date(),
+    });
+    const enqueued: CliExecJobPayload[] = [];
+    await run(makeMockDb(state), terminalFailureRetryStep([]), enqueued);
+    expect(enqueued.map((job) => job.agentMiningId)).toEqual(['mining-peer-reviewer']);
+    expect(
+      state.updates.find((u) => u.table === 'task_step_agent_minings' && u.status === 'pending')
+        ?.attempts,
+    ).toBe(3);
   });
 
   it('retires one that started and died once its attempts are spent', async () => {
@@ -5236,7 +5264,7 @@ describe('08e implementer dispatch and recovery', () => {
       expect(fixCapture.beginFixTestCapture).not.toHaveBeenCalled();
       expect(insightJournal.recordInsightInvocation).not.toHaveBeenCalled();
     });
-    it('a complete consequential classification dispatches a separate writer and then returns fresh-check revise', async () => {
+    it('keeps stale notices off the one 08e writer and sends its applied improvements to fresh checks', async () => {
       const raw = JSON.stringify({
         version: 1,
         batchId,
@@ -5246,10 +5274,18 @@ describe('08e implementer dispatch and recovery', () => {
         miningRow(insightAuto.classifierId(batchId, 1), 1, { rawOutput: raw }),
       ]);
       const enqueued: CliExecJobPayload[] = [];
-      expect((await run(makeMockDb(state), insightsTriageStep, enqueued)).status).toBe(
-        'waiting_cli',
-      );
+      const db = makeMockDb(state);
+      const inbox = watchInbox(db, 'on');
+      const started = await run(db, insightsTriageStep, enqueued, undefined, undefined, 0);
+      expect(started.status).toBe('waiting_cli');
       expect(enqueued).toHaveLength(1);
+      const invocation = state.inserts.find((i) => i.row.id === enqueued[0]!.invocationId)!.row;
+      // Without a delivery hook a switch change before pickup cannot retire the only writer.
+      expect(
+        claimDelivery(db, invocation as typeof schema.cliInvocations.$inferSelect),
+      ).toBeUndefined();
+      checkReceipt(invocation, enqueued[0]!.spec, false);
+      expect(inbox.peek).not.toHaveBeenCalled();
       const writer = state.miningRows.find((r) => r.agentId === `implementer-${batchId}`)!;
       expect(writer).toMatchObject({ roleKey: 'implementer' });
       expect(insightAuto.saveAutoClassification).toHaveBeenCalledOnce();
@@ -5320,4 +5356,109 @@ describe('08e implementer dispatch and recovery', () => {
       }
     });
   });
+});
+
+it.each([
+  ...switches,
+  'miss',
+  'lost link',
+  'enqueue',
+  'saved',
+  'legacy',
+  'exposed',
+  'unoffered',
+] as const)('fan-out receipt with %s', async (mode) => {
+  const replay = ['saved', 'legacy', 'exposed', 'unoffered'].includes(mode);
+  const state = freshState(
+    replay
+      ? [
+          miningRow('old', 1, {
+            status: 'failed',
+            userRetryRequestedAt: new Date(),
+            cliInvocationId: 'old-run',
+            dispatchPrompt: mode === 'saved' ? 'saved base' : null,
+          }),
+        ]
+      : [],
+  );
+  if (mode === 'unoffered')
+    Object.assign(state.miningRows[0]!, {
+      cliInvocationId: null,
+      status: 'pending',
+      userRetryRequestedAt: null,
+      dispatchPrompt: 'unsent base',
+    });
+  else if (replay)
+    state.invocationRows = [
+      {
+        id: 'old-run',
+        prompt: mode === 'exposed' ? 'PRIVATE' : 'legacy base',
+        claimContext: { inboundExposed: mode === 'exposed' },
+      },
+    ];
+  state.persistMiningRows = true;
+  Object.assign(state.taskStepRow, {
+    round: 0,
+    rerunGeneration: 3,
+    status: replay ? 'waiting_cli' : 'running',
+  });
+  if (mode === 'lost link') {
+    state.miningCasLost = (set) => set.status === 'pending';
+    state.onMiningCasLost = () => {
+      for (const row of state.miningRows) row.cliInvocationId = 'winner-' + row.agentId;
+    };
+  }
+  const step = miningStep([], []);
+  step.agentMining!.requiredCapabilities = ['tool_use'];
+  const db = makeMockDb(state);
+  const watch = watchInbox(db, mode === 'claims off' || mode === 'announce off' ? mode : 'on');
+  if (mode === 'miss')
+    watch.reserve.mockRejectedValueOnce(new ClaimReservationMiss([notice.eventId]));
+  const jobs: CliExecJobPayload[] = [];
+  const result = await advanceStep({
+    db,
+    taskId: 'task-1',
+    userId: 'user-1',
+    epoch: 0,
+    repoPath: '/tmp',
+    workspacePath: '/tmp',
+    stepDef: step,
+    cliProviderId: 'prov-1',
+    providers: [makeProvider()],
+    deps: {
+      enqueueCliInvocation: async (job) => {
+        jobs.push(job);
+        if (mode === 'enqueue') throw new Error('test refusal');
+      },
+    },
+  });
+  const rows = state.inserts.filter((i) => i.table === 'cli_invocations').map((i) => i.row);
+  expect(JSON.stringify(state.miningRows)).not.toContain('PRIVATE');
+  expect(JSON.stringify((state.miningUpdateLog ?? []).map((u) => u.set))).not.toContain('PRIVATE');
+  if (mode === 'exposed') {
+    expect(jobs.filter((j) => j.kind === 'agent_mining')).toHaveLength(0);
+    expect(watch.peek).not.toHaveBeenCalled();
+    return;
+  }
+  if (mode === 'lost link' || mode === 'enqueue') {
+    expect(jobs).toHaveLength(mode === 'lost link' ? 0 : 1);
+    expect(watch.reserve).toHaveBeenCalledOnce();
+    expect(watch.release).toHaveBeenCalledWith(db, 'task-1', rows[0]!.id);
+    return;
+  }
+  expect(result.status).toBe('waiting_cli');
+  expect(jobs).toHaveLength(replay ? 1 : 2);
+  expect(rows).toHaveLength(jobs.length);
+  if (replay) expect(watch.peek).not.toHaveBeenCalled();
+  else if (mode === 'on' || mode === 'miss') {
+    expect(watch.peek).toHaveBeenCalledOnce();
+    expect(watch.reserve).toHaveBeenCalledOnce();
+    expect(watch.release).not.toHaveBeenCalled();
+  } else watch.checkDisabled();
+  rows.forEach((row, index) => {
+    expect(jobs[index]!.invocationId).toBe(row.id);
+    checkReceipt(row, jobs[index]!.spec, mode === 'on' && index === 0);
+  });
+  if (mode === 'claims off' || mode === 'announce off' || mode === 'miss')
+    expect(rows.map((row) => row.prompt)).toEqual(originalPrompts.mining);
 });
