@@ -45,6 +45,7 @@ import {
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { runStepCommandInSandbox } from '../../../sandbox/step-command.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
+import { flakyTestsContext, recentFlakyTests } from './_flaky-tests.js';
 import { rerunFailures, type TestRerun } from './_test-rerun.js';
 import { classifyTestEnvFailure } from './_test-env-guard.js';
 import { codeBlock, codeLine, literal } from '../../markdown-literal.js';
@@ -100,6 +101,7 @@ interface TestManagementDetect {
    *  a spec that named no component, or a disabled canvas — the prompt is then
    *  what it always was. */
   planImpact: string;
+  recentFlaky?: string[];
   /** Set only when the pre-flight probe RAN and the runner could load none of the repo's
    *  existing tests. Optional and absent by default: `task_steps.detect_output` is persisted
    *  and replayed, so a payload written before this existed must still render the ordinary
@@ -1409,7 +1411,11 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
   },
 
   llm: {
-    prepare: async ({ ctx, detected }) => hydrateNoSpecBrief(ctx, detected as TestManagementDetect),
+    prepare: async ({ ctx, detected }) => {
+      const d = detected as TestManagementDetect;
+      await hydrateNoSpecBrief(ctx, d);
+      d.recentFlaky = await recentFlakyTests(ctx);
+    },
     requiredCapabilities: ['tool_use', 'file_write'],
     timeoutMs: 30 * 60 * 1000,
     skipIf: ({ formValues }) => (formValues as { action?: string }).action === 'skip',
@@ -1501,6 +1507,7 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
         'Your current working directory has the workspace mounted; work on the files there.',
         ...ROOT_CAUSE_LINES,
         ...BEHAVIOUR_FIX_LINES,
+        flakyTestsContext(d.recentFlaky),
         run ? `Command: ${run.command}` : '',
         // Test output is written BY THE REPOSITORY: a test file can print whatever it likes,
         // and this prompt hands it to an agent that edits code. `priorPassNotes` beside it is
