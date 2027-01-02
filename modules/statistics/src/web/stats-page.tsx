@@ -886,8 +886,8 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               <CardTitle>By provider</CardTitle>
               <CardDescription>
                 Token totals are normalised before providers are compared: codex and gemini report
-                input inclusive of the cached prefix, the rest exclusive. Deleted providers are
-                treated as exclusive, so their totals may count cached tokens twice.
+                input inclusive of the cached prefix, the rest exclusive. Only unidentified deleted
+                providers are treated as exclusive, so their totals may count cached tokens twice.
               </CardDescription>
             </CardHeader>
             <div className="overflow-x-auto">

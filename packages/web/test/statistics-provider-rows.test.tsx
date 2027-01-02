@@ -1,0 +1,65 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { HostApi } from '@haive/web-kit/host';
+import { StatsPage } from '../../../modules/statistics/src/web/stats-page';
+import type { StatsProviderUsage } from '../../../modules/statistics/src/web/api';
+import { MarkdownView } from '@/components/markdown/markdown-view';
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams('preset=7d&tab=money'),
+}));
+vi.mock('@haive/web-kit/use-page-title', () => ({ usePageTitle: () => undefined }));
+vi.mock('next/dynamic', () => ({ default: () => () => null }));
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+const tokens = {
+  freshInputTokens: 20,
+  outputTokens: 10,
+  outputUnknownRuns: 0,
+  cacheReadTokens: 80,
+  cacheCreationTokens: 0,
+  totalTokens: 110,
+  cacheHitRatio: 0.8,
+  cacheWriteShare: 0,
+};
+async function show(rows: StatsProviderUsage[] = []) {
+  const delta = { current: 0, previous: 0, changeRatio: null, direction: 'flat' };
+  const summary = {
+    costDisplay: { currency: 'USD', usdPerUnit: 1, approximate: false, rateDate: null },
+    tokens,
+    spend: {
+      realUsd: 0,
+      notionalUsd: 0,
+      unpricedInvocations: 0,
+      realDelta: delta,
+      notionalDelta: delta,
+      byProvider: rows,
+    },
+  };
+  const get = async (path: string) => {
+    if (path === '/user-settings/ui-prefs') return { settingsJson: '{}' };
+    if (path === '/repos') return { repositories: [] };
+    if (path.includes('/settings/')) return { values: {} };
+    if (path.includes('/summary')) return summary;
+    return null;
+  };
+  render(
+    <StatsPage
+      moduleId="statistics"
+      path={[]}
+      api={{ get } as unknown as HostApi}
+      MarkdownView={MarkdownView}
+    />,
+  );
+  await screen.findByText('By provider');
+}
+it('limits the exclusive-input warning to unidentified deleted providers', async () => {
+  await show();
+  expect(
+    screen.getByText(/Only unidentified deleted providers are treated as exclusive/),
+  ).toBeTruthy();
+});

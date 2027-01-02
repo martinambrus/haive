@@ -52,6 +52,7 @@ it('discloses the idle-reading, iframe and historical limits through the host ma
     'Human active figures recorded before idle detection was introduced are not directly comparable with later figures',
   );
   expect(body.textContent).toContain('historical totals have not been recalculated');
+  expect(body.textContent).toContain('Task cards show recovered CLIs by name');
 });
 
 it('shows durable recording coverage, suite totals and incomplete checks alongside historical dashes', () => {
