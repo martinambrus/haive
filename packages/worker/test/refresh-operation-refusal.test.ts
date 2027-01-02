@@ -30,6 +30,7 @@ import * as repositoryLocks from '@haive/database';
 import * as fsSafe from '@haive/shared/fs-safe';
 import { restoreFaults } from '../src/project-state/set-aside.js';
 import * as projections from '../src/project-state/set-aside.js';
+import * as stateWriter from '../src/project-state/write.js';
 import type { Database } from '@haive/database';
 import type { RepoJobPayload } from '@haive/shared';
 import { failGit, type FakeGit } from './support/fake-git.js';
@@ -947,11 +948,12 @@ it('recounts checkout holders under the task lock after credentials are prepared
   await untouched(dest);
 });
 
-it('holds the task lock for the rename and releases the transaction before cloning', async () => {
+it('holds the task and project-state locks for the rename and releases them before cloning', async () => {
   const { dest, payload } = await fixture();
   await rm(path.join(dest, '.git/HEAD'));
   let inTransaction = false;
   const lock = vi.spyOn(repositoryLocks, 'lockRepositoryTasksKey');
+  const stateLock = vi.spyOn(stateWriter, 'lockProjectState');
   const tx = { ...db };
   const fenced = {
     ...db,
@@ -966,6 +968,9 @@ it('holds the task lock for the rename and releases the transaction before cloni
       },
     }),
     transaction: async (fn: (conn: typeof tx) => Promise<unknown>) => {
+      // Earlier transactions cannot protect the rename, even when the fake reuses its handle.
+      lock.mockClear();
+      stateLock.mockClear();
       inTransaction = true;
       try {
         return await fn(tx);
@@ -979,7 +984,11 @@ it('holds the task lock for the rename and releases the transaction before cloni
     // The old checkout's move holds the task key; publication of the complete private build
     // follows the clone with the renewing root claim still held, outside a database transaction.
     expect(inTransaction).toBe(args[1] === 'u1/r1');
-    expect(lock).toHaveBeenCalledWith(tx, 'r1');
+    if (inTransaction) {
+      expect(lock).toHaveBeenCalledWith(tx, 'r1');
+      expect(stateLock).toHaveBeenCalledWith(tx, 'r1');
+      expect(lock).toHaveBeenCalledBefore(stateLock);
+    }
     return rename(...args);
   });
   h.helper.mockImplementationOnce(async () => {
@@ -990,7 +999,6 @@ it('holds the task lock for the rename and releases the transaction before cloni
     await git(root, ['clone', payload.localPath!, to]);
   });
   await handleRefresh(remotePayload, fenced, root);
-  expect(lock).toHaveBeenCalledTimes(2);
   expect(h.clone).toHaveBeenCalledOnce();
   expect(await asidesOf(dest)).toHaveLength(1);
   expect(row.status).toBe('ready');

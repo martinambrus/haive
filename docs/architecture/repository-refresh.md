@@ -113,9 +113,12 @@ handles a pending project-state write intent under the task key and then the pro
 An intent naming an abandoned private replacement (a stopped earlier restore), or one left with no
 checkout at all, is cleared; no tree or journal image is deleted. An older unmarked intent with a
 recorded journal stage is classified by whether that stage is present under the current checkout.
-A current-checkout intent, and an unmarked one with no stage, still settles against the current
-checkout or refuses with the cause and moves nothing. The move transaction re-checks that no
-intent appeared. The private
+Both rebuilds must recover the remaining writes in place before moving the checkout, except
+that an ordinary rebuild may detach a write and keep its files when Git state is unreadable
+or a marked intent's recorded stage is absent from the checkout. If unreadable Git state prevented
+recovery, the move transaction requires the same intent ID and clears the intent just before the
+rename. A failed rename rolls back that change so recovery can resume after an in-place Git repair.
+Otherwise the move transaction re-checks that no intent appeared. The private
 replacement drops the legacy mirrors and is restored through the ordinary writers without a Git commit:
 the state record is written from the database with its base and watermark, and the plan is
 rendered from the database with `synced_hash` stamped and the agreed `synced_snapshot` left as it

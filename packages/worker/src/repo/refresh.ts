@@ -22,6 +22,7 @@ import {
   schema,
   withSettledTransaction,
   type Database,
+  type DbTx,
 } from '@haive/database';
 import { lockPlanPatch } from '@haive/shared/plan';
 import {
@@ -627,6 +628,42 @@ function failedAfterMove(problem: string, cause?: unknown): UnrecoverableError {
   return err;
 }
 
+interface RebuildWriteIntent {
+  id: string;
+  privateReplacement?: string | null;
+  stage?: { rel?: unknown } | null;
+}
+
+/** The caller holds the task key first. Keep the project-state lock through the decision or rename. */
+async function lockAndReadWriteIntent(tx: DbTx, repositoryId: string) {
+  await lockProjectState(tx, repositoryId);
+  const [row] = await tx
+    .select({ intent: schema.projectStateOutbox.writeIntent })
+    .from(schema.projectStateOutbox)
+    .where(eq(schema.projectStateOutbox.repositoryId, repositoryId))
+    .limit(1);
+  return row?.intent as RebuildWriteIntent | null | undefined;
+}
+
+/** Retain every tree and journal image. Only detach the intent from the next checkout. */
+async function detachWriteIntent(
+  tx: DbTx,
+  repositoryId: string,
+  intent: RebuildWriteIntent,
+  reason: string,
+) {
+  await tx
+    .update(schema.projectStateOutbox)
+    .set({ writeIntent: null })
+    .where(eq(schema.projectStateOutbox.repositoryId, repositoryId));
+  return {
+    repositoryId,
+    reason,
+    privateReplacement: intent.privateReplacement,
+    stage: intent.stage?.rel,
+  };
+}
+
 /** A repository whose checkout is not usable: clone or copy it again, the old folder kept. */
 async function rebuild(
   db: Database,
@@ -674,20 +711,13 @@ async function rebuild(
     fromRemote && payload.credentialsId
       ? await buildCredentialHelper(db, payload.credentialsId, payload.userId, payload.remoteUrl)
       : undefined;
-  if (payload.recoverCheckout) {
+  // Every rebuild moves the journal with the old tree, even when no private restore follows.
+  let unreadableIntentId: string | undefined;
+  try {
     const pending = await db.transaction(async (tx) => {
       await lockRepositoryTasksKey(tx, payload.repositoryId);
-      await lockProjectState(tx, payload.repositoryId);
-      const [row] = await tx
-        .select({ intent: schema.projectStateOutbox.writeIntent })
-        .from(schema.projectStateOutbox)
-        .where(eq(schema.projectStateOutbox.repositoryId, payload.repositoryId))
-        .limit(1);
-      if (row?.intent == null) return { recover: false };
-      const intent = row.intent as {
-        privateReplacement?: string | null;
-        stage?: { rel?: unknown } | null;
-      };
+      const intent = await lockAndReadWriteIntent(tx, payload.repositoryId);
+      if (intent == null) return null;
       let reason: string | undefined;
       if (typeof intent.privateReplacement === 'string') {
         reason = 'the write belongs to an abandoned private replacement';
@@ -695,46 +725,45 @@ async function rebuild(
         // The tree it journaled is gone; there are no checkout bytes or images to replay here.
         reason = 'the checkout is absent, so its journal cannot be replayed';
       } else if (
-        intent.privateReplacement === undefined &&
+        (intent.privateReplacement === undefined ||
+          (!payload.recoverCheckout && intent.privateReplacement === null)) &&
         typeof intent.stage?.rel === 'string' &&
         /^\.haive-data\/\.state-writes\/[0-9a-f-]{36}$/.test(intent.stage.rel) &&
         !(await lstatNoFollow(dest, intent.stage.rel, { strict: true }))
       ) {
-        // Older workers recorded no tree marker. A journal present under dest still goes through
-        // normal recovery (including identity checks); one absent here cannot belong to this tree.
+        // Older workers recorded no tree marker. An earlier ordinary rebuild could also leave
+        // a marked journal in an aside, where it cannot be replayed into this checkout.
         reason =
-          'the legacy journal stage is absent from the checkout; nothing can be replayed here';
+          intent.privateReplacement === undefined
+            ? 'the legacy journal stage is absent from the checkout; nothing can be replayed here'
+            : 'the marked journal stage is absent from the checkout';
       }
-      if (!reason) return { recover: true };
-      await tx
-        .update(schema.projectStateOutbox)
-        .set({ writeIntent: null })
-        .where(eq(schema.projectStateOutbox.repositoryId, payload.repositoryId));
-      // Retain every tree and journal image. Only detach the intent from the next checkout.
-      return {
-        recover: false,
-        reason,
-        privateReplacement: intent.privateReplacement,
-        stage: intent.stage?.rel,
-      };
+      if (!reason) return { recoverId: intent.id };
+      return { detached: await detachWriteIntent(tx, payload.repositoryId, intent, reason) };
     });
-    if ('reason' in pending) {
-      logger.warn(
-        { repositoryId: payload.repositoryId, ...pending },
-        'abandoned project data write intent cleared before rebuild',
-      );
-    }
-    if (pending.recover) {
+    if (pending?.detached)
+      logger.warn(pending.detached, 'abandoned project data write intent cleared before rebuild');
+    if (pending && 'recoverId' in pending) {
       try {
         // Its journal belongs to the current tree, never to the replacement or a later retry.
         await recoverProjectStateWrite(db, payload.repositoryId, dest);
       } catch (err) {
-        throw new Error(
-          `Not refreshed: the pending project data write could not be recovered (${err instanceof Error ? err.message : String(err)}). Nothing was moved.`,
-          { cause: err },
-        );
+        if (
+          payload.recoverCheckout ||
+          !(err instanceof GitOperationUnreadableError) ||
+          typeof pending.recoverId !== 'string'
+        )
+          throw err;
+        // A failed rebuild can leave this journal replayable after an in-place Git repair.
+        // Keep it attached until the rename transaction takes both locks again.
+        unreadableIntentId = pending.recoverId;
       }
     }
+  } catch (err) {
+    throw new Error(
+      `Not refreshed: the pending project data write could not be recovered (${safeErrorMessage(err)}). Nothing was moved.`,
+      { cause: err },
+    );
   }
   // Ordinary refreshes stay available until they must replace the checkout. Commit this
   // status before the rename: a write inside its transaction would remain invisible to
@@ -766,7 +795,7 @@ async function rebuild(
     // Persist notice ownership before rename: its transaction reply can be lost after
     // the old tree moved. A failed inventory/marker write must prevent that move.
     await recordAsides(true);
-    await db.transaction(async (tx) => {
+    const detached = await db.transaction(async (tx) => {
       // Starts and revivals take this key before writing task state. Recount after the slow
       // preparation, then hold the key only through the rename, never through the clone or copy.
       await lockRepositoryTasksKey(tx, payload.repositoryId);
@@ -774,20 +803,26 @@ async function rebuild(
       if (worktreeRefusal) throw new Error(worktreeRefusal);
       const holding = await checkoutHoldingTasks(tx, payload.repositoryId);
       if (holding > 0) throw new Error(holdingRefusal(holding));
-      if (payload.recoverCheckout) {
-        await lockProjectState(tx, payload.repositoryId);
-        const [pending] = await tx
-          .select({ intent: schema.projectStateOutbox.writeIntent })
-          .from(schema.projectStateOutbox)
-          .where(eq(schema.projectStateOutbox.repositoryId, payload.repositoryId))
-          .limit(1);
-        if (pending?.intent != null)
-          throw new Error(
-            'Not refreshed: a pending project data write appeared before the rebuild. Nothing was moved; retry after recovery finishes.',
-          );
-      }
-      return moveAside(repoStorageRoot, rel);
+      const current = await lockAndReadWriteIntent(tx, payload.repositoryId);
+      const intentChanged =
+        unreadableIntentId === undefined ? current != null : current?.id !== unreadableIntentId;
+      if (intentChanged)
+        throw new Error(
+          'Not refreshed: a pending project data write appeared before the rebuild. Nothing was moved; retry after recovery finishes.',
+        );
+      const cleared = current
+        ? await detachWriteIntent(
+            tx,
+            payload.repositoryId,
+            current,
+            'the checkout Git state is unreadable',
+          )
+        : undefined;
+      await moveAside(repoStorageRoot, rel);
+      return cleared;
     });
+    if (detached)
+      logger.warn(detached, 'abandoned project data write intent cleared before rebuild');
     await recordAsides();
     // Publish only after the build finishes. A failed or interrupted build must never
     // leave a partial checkout that the next refresh could mistake for ready.
