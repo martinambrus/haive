@@ -312,6 +312,11 @@ async function recordStartupFailure(databaseUrl: string, error: unknown): Promis
   try {
     sql = postgres(databaseUrl, { max: 1, max_lifetime: 0 });
     const fields = await readAttemptInstallFields(installDirectory());
+    // Check and write under the upgrade lock: an updater that starts its run between the two
+    // would otherwise be followed by this older failure, and the admin page would show it. A
+    // busy lock means another updater is working, so its result is the one to keep. The lock is
+    // session-scoped and ends with this connection.
+    if (!(await tryLock(sql))) return;
     if (await findLiveRun(sql)) return;
     await recordAttempt(sql, {
       status: 'failed',
@@ -905,7 +910,9 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
             : await readAttemptInstallFields(installDir);
           await withStackLeaseRecovery(async () => {
             await assertStackLease();
-            if (hasRun === undefined && (await findLiveRun(sql))) return;
+            // Without a run read, this updater may not hold the upgrade lock yet: take it (or skip
+            // when busy) so a run started meanwhile is never followed by this older attempt.
+            if (hasRun === undefined && (!(await tryLock(sql)) || (await findLiveRun(sql)))) return;
             await recordAttempt(sql, {
               fromVersion: fields.fromVersion,
               toVersion,

@@ -1630,7 +1630,8 @@ describe('bootstrap errors that must retain their diagnosis', () => {
       else vi.mocked(journal.ensureJournal).mockRejectedValueOnce(error);
       await expect(main()).rejects.toBe(error);
       expect(events()).not.toContain('refused');
-      expect(journal.tryLock).not.toHaveBeenCalled();
+      // The upgrade never reached its lock; only the history write takes it, to check and write.
+      expect(journal.tryLock).toHaveBeenCalledTimes(stage === 'bootstrap' ? 1 : 0);
       expect(journal.recordAttempt).toHaveBeenCalledTimes(stage === 'bootstrap' ? 1 : 0);
       expect(h.sql.end).toHaveBeenCalledWith({ timeout: 5 });
     },
@@ -1813,6 +1814,30 @@ describe('early attempt history', () => {
       expect(journal.findLiveRun).toHaveBeenCalledExactlyOnceWith(h.sql);
       expect(journal.recordAttempt).not.toHaveBeenCalled();
       expect(events()).toContain('attempt-record-failed');
+    },
+  );
+
+  it.each(['missing Redis URL', 'configuration', 'lock error'])(
+    'skips the early attempt for %s while another updater holds the upgrade lock',
+    async (stage) => {
+      const failure = new Error('configuration failed');
+      if (stage === 'missing Redis URL') {
+        vi.stubEnv('REDIS_URL', undefined);
+        vi.mocked(journal.tryLock).mockResolvedValue(false);
+        expect(await main()).toBe(2);
+      } else {
+        if (stage === 'configuration') {
+          h.initialize.mockRejectedValueOnce(failure);
+          vi.mocked(journal.tryLock).mockResolvedValue(false);
+        } else {
+          // The main lock attempt fails; the history write then finds the lock busy.
+          vi.mocked(journal.tryLock).mockRejectedValueOnce(failure).mockResolvedValue(false);
+        }
+        await expect(main()).rejects.toBe(failure);
+      }
+      expect(journal.tryLock).toHaveBeenCalledWith(h.sql);
+      expect(journal.findLiveRun).not.toHaveBeenCalled();
+      expect(journal.recordAttempt).not.toHaveBeenCalled();
     },
   );
 

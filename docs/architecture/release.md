@@ -526,7 +526,7 @@ and the two must change together. No
 reader of a run matches these rows: `findLiveRun` wants `running`, `lastDoneChannel` wants `done`,
 and the one-live index covers only `running`. A failed insert is reported as `attempt-record-failed`
 and changes neither the exit code nor the outcome. A busy database lock writes nothing. A busy install
-stack lock (`install-locked`) can leave a row. Even before locking, a missing `REDIS_URL`, an invalid install id or an error during overlay lookup, configuration or database lock acquisition can leave one in an existing journal.
+stack lock (`install-locked`) can leave a row. Even before locking, a missing `REDIS_URL`, an invalid install id or an error during overlay lookup, configuration or database lock acquisition can leave one in an existing journal. Such an early write takes the database lock itself (non-blocking) before it checks for a live run and writes, and skips when the lock is busy, so an updater that starts its run meanwhile is never followed by the older failure.
 Of the argument errors, only the two that `main` rejects before opening the journal leave no row.
 It rejects `--manifest` and `--manifest-image` together, and `--manifest-image` without `--version`.
 The updater records a failed attempt for a missing manifest argument or an invalid `--change-channel`.
