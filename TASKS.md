@@ -167,6 +167,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1084 · Parked audit bundle: legacy worktree protection
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:35Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T602 item 8 (the worktree claimant checks read only `tasks.worktree_path`, so cancelling a task can delete a worktree a legacy task still uses; the checkout rebuild guard already reads the legacy step output).
+
 ### T1083 · Parked audit bundle: checkout rebuild journal safety
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:11Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
@@ -383,7 +389,7 @@ All low unless marked. Code in `worker/src/queues/validation-recheck.ts`, `07b-p
 
 ### T602 · FNF[repair-recovery-followups] · repair-needed checkout recovery follow-ups (+18)
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open for items 3, 4, 7-23 (fenced run 2026-11-27: items 1 and 6 DONE, merged #1393 (280c44f4b) and live: a recovery's restore and publication commit in one transaction, and a failed recovery or enqueue keeps the admitted repair code while a source folder that fails its proof records `source_repair_needed`; item 5 RESOLVED earlier by 13fd8307d (#1366, `RootClaimBusyError` defers a check-only job without touching the row), four controls pass) · kind: fix · found: F2 (#460, #512) reviews 2026-11-10/11 · priority: P3 · item 3 taken in T1083 (parked audit)
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open for items 3, 4, 7-23 (fenced run 2026-11-27: items 1 and 6 DONE, merged #1393 (280c44f4b) and live: a recovery's restore and publication commit in one transaction, and a failed recovery or enqueue keeps the admitted repair code while a source folder that fails its proof records `source_repair_needed`; item 5 RESOLVED earlier by 13fd8307d (#1366, `RootClaimBusyError` defers a check-only job without touching the row), four controls pass) · kind: fix · found: F2 (#460, #512) reviews 2026-11-10/11 · priority: P3 · item 3 taken in T1083 (parked audit) · item 8 taken in T1084 (parked audit)
 Low unless marked. Code in `worker/src/project-state/refresh.ts`, `worker/src/queues/repo-queue.ts`, `api/src/routes/repos.ts`, `shared/src/repo-rebuild.ts` and `worker/src/project-state/write.ts`.
 
 1. CONSEQUENTIAL, PRE-EXISTING: bases advance before publication of the rebuilt checkout.
