@@ -194,6 +194,7 @@ import { ScreenshotGallery } from '@/components/browser/screenshot-gallery';
 import { BrowserDirectPanel } from '@/components/terminal/BrowserDirectPanel';
 import { DatabaseAccessPanel } from '@/components/terminal/DatabaseAccessPanel';
 import { InteractiveShell, ShellUnavailable } from '@/components/terminal/InteractiveShell';
+import { waitForTerminalProviders } from '@/lib/terminal-provider-refresh';
 import {
   autoScrollTerminalsEnabled,
   scrollToNewestActiveTerminal,
@@ -913,7 +914,13 @@ export default function TaskDetailPage() {
     message: string;
   } | null>(null);
   const [providers, setProviders] = useState<CliProvider[]>([]);
-  const [terminalCliProviderId, setTerminalCliProviderId] = useState<string | null>(null);
+  const [terminalPick, setTerminalPick] = useState<{ taskId: string; providerId: string } | null>(
+    null,
+  );
+  const selectTerminalProvider = useCallback(
+    (providerId: string) => setTerminalPick({ taskId: id, providerId }),
+    [id],
+  );
   const [defaultCliProviderId, setDefaultCliProviderId] = useState<string | null>(null);
   const [stepProviderBusy, setStepProviderBusy] = useState<string | null>(null);
   const [stepProviderError, setStepProviderError] = useState<{
@@ -1410,40 +1417,47 @@ export default function TaskDetailPage() {
     setHistoryStepToFocus(null);
   }, [historyStepToFocus, tab]);
 
-  useEffect(() => {
-    api
-      .get<CliProvidersResponse>('/cli-providers')
-      .then((data) => {
-        setProviders(data.providers);
-        setDefaultCliProviderId(data.defaultProviderId ?? null);
-      })
-      .catch(() => setProviders([]));
-  }, []);
-
-  // Default terminal CLI to the task's bound provider when enabled, else the server
-  // default. User can switch via the dropdown above the shell.
-  //
-  // The list and task arrive independently. Only a user pick is sticky; an automatic
-  // selection follows the task's provider once it arrives, else the server default.
-  const terminalCliPickedRef = useRef(false);
-  useEffect(() => {
-    if (terminalCliPickedRef.current) return;
-    const taskProvider = task?.cliProviderId ?? null;
-    if (taskProvider && providers.some((p) => p.id === taskProvider && p.enabled)) {
-      setTerminalCliProviderId(taskProvider);
+  const providerRequest = useRef(0);
+  const appliedProviderRequest = useRef(0);
+  const refreshProviders = useCallback(async () => {
+    const request = ++providerRequest.current;
+    let data: CliProvidersResponse;
+    try {
+      data = await api.get<CliProvidersResponse>('/cli-providers');
+    } catch {
+      // A transient failure must not tear down an attached shell.
       return;
     }
-    setTerminalCliProviderId(
-      providers.some((p) => p.id === defaultCliProviderId && p.enabled)
-        ? defaultCliProviderId
-        : null,
+    // A newer success supersedes a slow response. A newer failure leaves it useful.
+    if (request <= appliedProviderRequest.current) return;
+    appliedProviderRequest.current = request;
+    setProviders((prev) => keepUnchangedRows(prev, data.providers));
+    setDefaultCliProviderId(data.defaultProviderId ?? null);
+    setTerminalPick((pick) =>
+      pick && data.providers.some((p) => p.id === pick.providerId && p.enabled) ? pick : null,
     );
-  }, [providers, task?.cliProviderId, defaultCliProviderId]);
-
-  const selectTerminalCliProvider = useCallback((nextId: string) => {
-    terminalCliPickedRef.current = true;
-    setTerminalCliProviderId(nextId);
   }, []);
+
+  useEffect(() => {
+    refreshProviders();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshProviders();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      // Ignore every outstanding response from this mount.
+      appliedProviderRequest.current = providerRequest.current;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [refreshProviders]);
+
+  // The list and task arrive independently. Prefer the task CLI until Terminal opens
+  // a shell, then keep that selection (automatic or manual) while it remains enabled.
+  const pickedProviderId = terminalPick?.taskId === id ? terminalPick.providerId : null;
+  const terminalCliProviderId =
+    [pickedProviderId, task?.cliProviderId, defaultCliProviderId].find((id) =>
+      providers.some((p) => p.id === id && p.enabled),
+    ) ?? null;
 
   // The single step (if any) currently blocked on user input. Its focused-and-
   // visible time is tracked as "user active time"; everything else pauses.
@@ -2776,7 +2790,7 @@ export default function TaskDetailPage() {
         />
       )}
 
-      {tab === 'terminal' && (
+      {tab === 'terminal' && task.id === id && (
         <TerminalTab
           taskId={id}
           disabled={terminalDisabled}
@@ -2785,7 +2799,8 @@ export default function TaskDetailPage() {
           repositoryName={task.repository?.name ?? null}
           providers={providers}
           selectedCliProviderId={terminalCliProviderId}
-          onSelectCliProvider={selectTerminalCliProvider}
+          onSelectCliProvider={selectTerminalProvider}
+          refreshProviders={refreshProviders}
         />
       )}
 
@@ -3105,6 +3120,7 @@ interface TerminalTabProps {
   providers: CliProvider[];
   selectedCliProviderId: string | null;
   onSelectCliProvider: (id: string) => void;
+  refreshProviders: () => Promise<void>;
 }
 
 function TerminalTab({
@@ -3116,8 +3132,33 @@ function TerminalTab({
   providers,
   selectedCliProviderId,
   onSelectCliProvider,
+  refreshProviders,
 }: TerminalTabProps) {
+  // A stale list can start a container that the entry refresh immediately replaces.
+  const [ready, setReady] = useState(false);
+  useEffect(
+    () => waitForTerminalProviders(refreshProviders, () => setReady(true)),
+    [refreshProviders],
+  );
+
   const usableProviders = providers.filter((p) => p.enabled);
+  const selected =
+    ready && !disabled ? usableProviders.find((p) => p.id === selectedCliProviderId) : undefined;
+  // Keep the explanation outside the shell, whose connection state resets on a switch.
+  const previousShell = useRef<CliProvider | undefined>(undefined);
+  const [fallbackReason, setFallbackReason] = useState<string | null>(null);
+  useEffect(() => {
+    const previous = previousShell.current;
+    previousShell.current = selected;
+    if (previous?.id === selected?.id) return;
+    if (selected) onSelectCliProvider(selected.id);
+    const prior = providers.find((p) => p.id === previous?.id);
+    setFallbackReason(
+      previous && selected && !prior?.enabled
+        ? `${previous.label} ${prior ? 'was disabled' : 'is no longer available'}.`
+        : null,
+    );
+  }, [selected, providers, onSelectCliProvider]);
 
   if (disabled) {
     return (
@@ -3128,6 +3169,8 @@ function TerminalTab({
       />
     );
   }
+
+  if (!ready) return <div className="text-sm text-neutral-400">Loading CLI providers…</div>;
 
   if (usableProviders.length === 0) {
     return (
@@ -3150,6 +3193,11 @@ function TerminalTab({
           CLI environment
           <select
             value={selectedCliProviderId ?? ''}
+            onFocus={refreshProviders}
+            onPointerDown={(event) => {
+              // An already focused picker won't fire another focus event on reopen.
+              if (event.currentTarget === document.activeElement) void refreshProviders();
+            }}
             onChange={(e) => onSelectCliProvider(e.target.value)}
             className="rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-sm text-neutral-100"
           >
@@ -3165,8 +3213,17 @@ function TerminalTab({
           (commit, checkout) fail here.
         </span>
       </div>
-      {selectedCliProviderId && usableProviders.some((p) => p.id === selectedCliProviderId) && (
-        <InteractiveShell taskId={taskId} cliProviderId={selectedCliProviderId} />
+      {fallbackReason && selected && (
+        <p role="status" className="text-xs text-amber-400">
+          {fallbackReason} Now showing {selected.label}.
+        </p>
+      )}
+      {selected && (
+        <InteractiveShell
+          taskId={taskId}
+          cliProviderId={selected.id}
+          onProviderDisabled={refreshProviders}
+        />
       )}
     </div>
   );

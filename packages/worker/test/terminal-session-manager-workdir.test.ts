@@ -1,4 +1,6 @@
 import { interactiveCheckouts } from '../src/repo/interactive-checkout.js';
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
@@ -731,6 +733,58 @@ it('repeats build notices only for opted-in openers until the shared build ends'
 });
 
 describe('provider shell revocation', () => {
+  it('detaches existing shells when the subscriber returns after missing a provider deletion', async ({
+    onTestFinished,
+  }) => {
+    const h = harness(ROOT);
+    const userId = '00000000-0000-4000-8000-0000000000a1';
+    const id = '00000000-0000-4000-8000-0000000000b1';
+    await h.openRepo(userId, id);
+    await h.openRepo(userId, 'prov-2');
+
+    // Drive the real publisher and receiver across a missed publication without a Redis server.
+    const fake = createFakeDb({
+      auditEvents: schema.auditEvents,
+      cliProviders: schema.cliProviders,
+    });
+    fake.insert(schema.cliProviders, { id, userId, name: 'codex', label: 'CLI', enabled: true });
+    let subscribed = false;
+    const publish = vi.fn(async (channel: string, raw: string) => {
+      if (!subscribed || channel !== TERMINAL_REQUEST_CHANNEL) return 0;
+      await h.sendRequest(JSON.parse(raw));
+      return 1;
+    });
+    vi.doMock('../../api/src/db.js', () => ({ getDb: () => fake.db }));
+    vi.doMock('../../api/src/redis.js', () => ({ getRedis: () => ({ publish }) }));
+    vi.doMock('../../api/src/middleware/auth.js', () => ({
+      requireAuth: async (
+        c: { set: (key: string, value: string) => void },
+        next: () => unknown,
+      ) => {
+        c.set('userId', userId);
+        await next();
+      },
+    }));
+    onTestFinished(() => {
+      vi.useRealTimers();
+      vi.doUnmock('../../api/src/db.js');
+      vi.doUnmock('../../api/src/redis.js');
+      vi.doUnmock('../../api/src/middleware/auth.js');
+    });
+    const route = new URL('../../api/src/routes/cli-providers.ts', import.meta.url).href;
+    const { cliProviderRoutes } = await import(route);
+    vi.useFakeTimers();
+    const response = await cliProviderRoutes.request(`/${id}`, { method: 'DELETE' });
+    expect(response.status).toBe(200);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(h.attaches.every((pty) => !pty.destroyed)).toBe(true);
+    subscribed = true;
+    await vi.runAllTimersAsync();
+    expect(h.attaches.map((pty) => pty.destroyed)).toEqual([true, false]);
+    const exit = JSON.stringify({ type: 'exit', reason: 'provider_disabled' });
+    expect(h.published()).toEqual([exit]);
+  });
+
   it('closes every matching task/repo attachment, records the refusal for late subscribers and stops input', async () => {
     const h = harness(ROOT);
     const replies = [await h.openTask(), await h.openRepo(), await h.openRepo()];

@@ -1290,7 +1290,11 @@ files remain outside the observation.
 
 A task or repository shell uses the provider named in its WebSocket URL; it need not be the
 task's configured CLI. The task page initially selects that CLI only when enabled, otherwise
-the server's enabled default, and offers enabled providers only. Opening a shell checks
+the server's enabled default, and offers enabled providers only. It refreshes the list on
+opening the Terminal tab, pressing the picker, returning to the browser tab and receiving a
+provider-disabled close. An enabled manual choice survives a refresh. A disabled or deleted
+choice falls back to the same initial selection rule. Each connection clears the previous
+container name until the new shell identifies itself. Opening a shell checks
 provider ownership before eligibility. A disabled provider is refused with
 `TERMINAL_CLOSE_CODES.PROVIDER_DISABLED` (4425), mapped by both terminal clients to
 "The CLI provider is disabled. Enable it before opening a terminal." The worker also checks
@@ -1314,9 +1318,13 @@ disabled, and fails it if any close already removed the session; it never subscr
 session's channels. Only the provider-disabled refusal carries `closeCode` 4425, so the api
 closes that socket as it closes a live revocation; every other failed open closes with 1011.
 
-This detaches the clients, preserving the normal two-minute tmux/container grace. A publication
-failure is logged after commit and does not fail the PATCH or DELETE; existing sessions can then
-remain open, while the connect gate still refuses new attachments to a disabled or deleted row.
+This detaches the clients, preserving the normal two-minute tmux/container grace. Neither PATCH
+nor DELETE waits for publication. When Redis reports zero subscribers, the API warns and tries
+again after successive delays of 250 ms, 1 s and 2 s. Before each retry it checks whether the
+owner has re-enabled the provider and stops if so. The API logs publish errors and retries on the same
+schedule because the worker's close is idempotent. Delivery is best effort. If publication fails or the worker
+misses every attempt, existing sessions can remain open while the connect gate still refuses
+new attachments to a disabled or deleted row.
 
 ## Terminal MCP servers
 
