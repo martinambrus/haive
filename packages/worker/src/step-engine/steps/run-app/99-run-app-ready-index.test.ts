@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { schema } from '@haive/database';
 import { extractFormDefaults } from '@haive/shared';
@@ -193,7 +194,7 @@ it('stops recovery if HEAD advances during the index comparison', async () => {
 
 it('offers Commit for new edits after recovery and commits them on top of the landed commit', async () => {
   const { repo, detected } = await setup();
-  const ctx = gateContext(repo, 'base');
+  const ctx = { ...gateContext(repo, 'base'), repoPath: path.dirname(repo) };
   const { commitSha } = await finish(ctx, detected);
   const clean = await runAppReadyStep.detect!(ctx);
   expect(clean.landedCommit?.commit).toBe(commitSha);
@@ -221,16 +222,46 @@ it('offers Commit for new edits after recovery and commits them on top of the la
   expect(await git(repo, ['log', '-1', '--format=%s'])).toBe('second edit\n');
 });
 
-it('reopens Finish with Commit for edits made while a clean recovered form is parked', async () => {
+it.each(['base', null])(
+  'reopens Finish for edits made while a clean recovered worktree form is parked (baseBranch=%s)',
+  async (baseBranch) => {
+    const { repo, detected } = await setup();
+    const ctx = { ...gateContext(repo, baseBranch), repoPath: path.dirname(repo) };
+    const { commitSha } = await finish(ctx, detected);
+    const parked = await runAppReadyStep.detect!(ctx);
+    expect(parked.baseBranch).toBe(baseBranch);
+    expect(parked.landedCommit?.commit).toBe(commitSha);
+    expect(parked.commitPreview?.paths).toEqual([]);
+    const form = runAppReadyStep.form!(ctx, parked)!;
+    expect(form.fields.map((field) => field.id)).not.toContain('commit');
+
+    expect.soft(form.description).toMatch(/finish to review/i);
+    await writeFileNoFollow(repo, 'a.txt', 'edit while parked\n');
+    await expect(
+      runAppReadyStep.apply(ctx, {
+        detected: parked,
+        formValues: extractFormDefaults(form),
+        iteration: 0,
+        previousIterations: [],
+      }),
+    ).rejects.toMatchObject({ constructor: ReopenStepFormError, notice: true });
+    expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(commitSha);
+    expect(await git(repo, ['show', ':a.txt'])).toBe('reviewed\n');
+    const reopened = await runAppReadyStep.detect!(ctx);
+    expect(reopened.commitPreview?.paths).toEqual(['a.txt']);
+    const review = runAppReadyStep.form!(ctx, reopened)!;
+    expect(review.description).toMatch(/discards.*unless.*commit/i);
+    expect(extractFormDefaults(review).commit).toBe(false);
+  },
+);
+
+it('keeps edits made at the repository root while a recovered form is parked', async () => {
   const { repo, detected } = await setup();
-  const ctx = gateContext(repo, 'base');
+  const ctx = gateContext(repo, null);
   const { commitSha } = await finish(ctx, detected);
   const parked = await runAppReadyStep.detect!(ctx);
-  expect(parked.landedCommit?.commit).toBe(commitSha);
-  expect(parked.commitPreview?.paths).toEqual([]);
   const form = runAppReadyStep.form!(ctx, parked)!;
-  expect(form.fields.map((field) => field.id)).not.toContain('commit');
-
+  expect(form.description).toContain('Finishing keeps any uncommitted edits');
   await writeFileNoFollow(repo, 'a.txt', 'edit while parked\n');
   await expect(
     runAppReadyStep.apply(ctx, {
@@ -239,12 +270,8 @@ it('reopens Finish with Commit for edits made while a clean recovered form is pa
       iteration: 0,
       previousIterations: [],
     }),
-  ).rejects.toMatchObject({ constructor: ReopenStepFormError, notice: true });
-  expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(commitSha);
-  expect(await git(repo, ['show', ':a.txt'])).toBe('reviewed\n');
-  const reopened = await runAppReadyStep.detect!(ctx);
-  expect(reopened.commitPreview?.paths).toEqual(['a.txt']);
-  expect(extractFormDefaults(runAppReadyStep.form!(ctx, reopened)!).commit).toBe(false);
+  ).resolves.toMatchObject({ finished: true, commitSha });
+  expect(await git(repo, ['diff', '--name-only'])).toBe('a.txt\n');
 });
 
 it('recovers the landed commit when the next recorded ref move fails', async () => {

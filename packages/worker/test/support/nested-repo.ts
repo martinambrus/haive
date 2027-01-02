@@ -32,8 +32,9 @@ export async function repoFixture() {
   };
 }
 
-/** With `baseBranch`, the worktree-setup read answers a row recording it. */
-export function gateContext(repo: string, baseBranch?: string): StepContext {
+/** A null base simulates a worktree created before setup recorded its base branch. */
+export function gateContext(repo: string, baseBranch?: string | null): StepContext {
+  const output = baseBranch === null ? { worktreePath: repo } : { worktreePath: repo, baseBranch };
   const dialect = new PgDialect();
   const events: (typeof schema.taskEvents.$inferInsert)[] = [];
   let asked: unknown[] = [];
@@ -47,9 +48,7 @@ export function gateContext(repo: string, baseBranch?: string): StepContext {
     },
     orderBy: () => chain,
     limit: async () =>
-      baseBranch && asked.includes('01-worktree-setup')
-        ? [{ output: { worktreePath: repo, baseBranch } }]
-        : [],
+      baseBranch !== undefined && asked.includes('01-worktree-setup') ? [{ output }] : [],
     then: (resolve: (v: unknown) => unknown) =>
       Promise.resolve(
         events.filter((e) => asked.includes(e.taskId) && asked.includes(e.eventType)),

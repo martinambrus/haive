@@ -28,6 +28,7 @@ async function setup(baseBranch?: string) {
   cleanups.push(cleanup);
   // With a base branch the task has a worktree of its own.
   const ctx = gateContext(repo, baseBranch);
+  if (baseBranch) ctx.repoPath = path.dirname(repo);
   ctx.logger.warn = vi.fn();
   return { repo, ctx };
 }

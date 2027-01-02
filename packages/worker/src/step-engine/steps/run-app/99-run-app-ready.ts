@@ -219,6 +219,12 @@ async function chromiumRunning(runtime: ServingRuntime): Promise<boolean> {
   }
 }
 
+// Older setup outputs recorded the worktree path before they recorded its base branch.
+// The workspace path also survives on forms already parked when the worker restarts.
+function usesTaskWorktree(ctx: StepContext, workspacePath: string): boolean {
+  return !!workspacePath && workspacePath !== ctx.repoPath;
+}
+
 function reopenChangedPreview(): never {
   throw new ReopenStepFormError(
     'The edits changed since the commit preview. Review the refreshed preview before finishing.',
@@ -350,7 +356,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     const worktreeOutput = prev?.output as { worktreePath?: string; baseBranch?: string } | null;
     const workspacePath = worktreeOutput?.worktreePath ?? ctx.workspacePath;
     // Finishing removes a worktree with its edits; a task at the repository root keeps them.
-    const discardNote = worktreeOutput?.worktreePath
+    const discardNote = usesTaskWorktree(ctx, workspacePath)
       ? ' Finishing discards uncommitted edits in the task worktree.'
       : '';
     // The runtime must keep serving, so a corrupt repo degrades to "no git" (the
@@ -480,7 +486,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     };
   },
 
-  form(_ctx, detected): FormSchema {
+  form(ctx, detected): FormSchema {
     // A successful ensure with mode 'none' found nothing to boot (no DDEV config and no
     // dev script/Dockerfile). Say so plainly + how to make it runnable, instead of
     // the misleading "starting" text that would otherwise strand the user here.
@@ -518,7 +524,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         body: `Your reviewed session edits were already committed as ${detected.landedCommit.commit}.`,
       });
       lines.push('');
-      if (!detected.baseBranch) {
+      if (!usesTaskWorktree(ctx, detected.workspacePath)) {
         lines.push('Finishing keeps any uncommitted edits in the repository.');
       } else if (detected.commitPreview?.paths.length === 0) {
         lines.push(
@@ -629,7 +635,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         reopenChangedPreview();
       // An empty recovered form offered no Commit choice before worktree teardown.
       const preview = detected.commitPreview;
-      if (detected.baseBranch && preview?.paths.length === 0) {
+      if (usesTaskWorktree(ctx, workspace) && preview?.paths.length === 0) {
         const current = await recheckPreview(workspace, preview);
         if (current.tree !== preview.tree) reopenChangedPreview();
       }
