@@ -1,4 +1,4 @@
-import { announcementTool, canMountClaims } from '@haive/shared/task-claims';
+import { announcementsEnabled, announcementTool, canMountClaims } from '@haive/shared/task-claims';
 import {
   CLAIMS_MCP_SERVER_JS,
   CLAIMS_MCP_SERVER_PATH,
@@ -419,6 +419,18 @@ export async function resolveMcpExtraFiles(
   selectedProvider?: CliProviderRecord,
   runner: DockerRunner = defaultDockerRunner,
 ): Promise<McpResolution> {
+  // Grok reads a shared task config. A sibling can register the server even after
+  // this run clears its entries. Only a granted run gets the tool and private token.
+  const claimsScript = { containerPath: CLAIMS_MCP_SERVER_PATH, content: CLAIMS_MCP_SERVER_JS };
+  const sharedScript = async () =>
+    providerName === 'grok' &&
+    (await announcementsEnabled({
+      taskId,
+      taskStepId: run?.taskStepId ?? undefined,
+      cliInvocationId: run?.invocationId,
+    }))
+      ? [claimsScript]
+      : [];
   const empty: McpResolution = {
     files: [],
     extraArgs: [],
@@ -427,7 +439,7 @@ export async function resolveMcpExtraFiles(
   if (profile === 'none') {
     if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
     await clearVolumeBackedMcp(taskId, providerName, sandboxImage);
-    return empty;
+    return { ...empty, files: await sharedScript() };
   }
   const ragOnly = profile === 'rag_only' || workspaceKind === 'snapshot';
 
@@ -468,7 +480,7 @@ export async function resolveMcpExtraFiles(
   ) {
     // Sign only at launch. A file inventory can be serialized without carrying the bearer.
     claimsFiles.push(
-      { containerPath: CLAIMS_MCP_SERVER_PATH, content: CLAIMS_MCP_SERVER_JS },
+      claimsScript,
       { containerPath: CLAIMS_MCP_TOOLS_PATH, content: JSON.stringify(announcementTool) },
       {
         containerPath: CLAIMS_MCP_TOKEN_PATH,
@@ -633,7 +645,7 @@ export async function resolveMcpExtraFiles(
   if (servers.length === 0 && Object.keys(userServers).length === 0) {
     if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
     await clearVolumeBackedMcp(taskId, providerName, sandboxImage);
-    return empty;
+    return { ...empty, files: await sharedScript() };
   }
 
   // The haive-rag proxy is a bind-mounted script run via `node`; ship it
@@ -675,7 +687,7 @@ export async function resolveMcpExtraFiles(
     ...ddevFiles,
     ...chromeFiles,
     ...(customFiles ?? []),
-    ...claimsFiles,
+    ...(claimsFiles.length ? claimsFiles : await sharedScript()),
     ...(integrationsFiles ?? []),
   ];
 

@@ -12,10 +12,16 @@ import { resolveMcpSurface, mcpSurfacePrompt } from '../src/sandbox/mcp-surface.
 import { resolveMcpExtraFiles } from '../src/queues/cli-exec/resolvers.js';
 import {
   CLAIMS_MCP_SERVER_JS,
+  CLAIMS_MCP_SERVER_PATH,
   CLAIMS_MCP_TOKEN_PATH,
   CLAIMS_MCP_TOOLS_PATH,
 } from '../src/sandbox/claims-mcp-server.js';
 
+const merge = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('../src/sandbox/task-auth-volume.js', async (original) => ({
+  ...(await original<object>()),
+  mergeCliMcpIntoTaskVolume: merge,
+}));
 vi.mock('../src/lsp/configured-lsp.js', () => ({ hasReadyLspBridge: async () => false }));
 vi.mock('../src/sandbox/serena-navigation.js', () => ({
   resolveSerenaNavigation: async () => false,
@@ -159,45 +165,96 @@ it('checks the live stamp again at mount and issues only a private run token', a
   expect((await surface()).claims).toBeUndefined();
 });
 
-it('lists one tool and never echoes a response body or transport error over stdio', () => {
-  // Exercise the generated module in a child with file and transport seams replaced before import.
-  const harness = `
+it.each(['full', 'rag_only', 'none'] as const)(
+  'mounts only the inert claims script for Grok without a grant (%s)',
+  async (profile) => {
+    const tx = drizzle(async () => ({ rows: [] }));
+    const db = {
+      select: tx.select.bind(tx),
+      query: {
+        tasks: { findFirst: async () => ({ repositoryId, userId }) },
+        cliInvocations: { findFirst: async () => ({ claimContext: null }) },
+        taskSteps: { findFirst: async () => ({ output: { tooling: { ragMode: 'off' } } }) },
+        repositories: { findFirst: async () => undefined },
+      },
+    } as unknown as Database;
+    const mount = () =>
+      resolveMcpExtraFiles(
+        db,
+        taskId,
+        'grok',
+        '/r',
+        null,
+        profile,
+        true,
+        true,
+        { taskStepId, invocationId, timeoutMs: 1000 },
+        'worktree',
+      );
+    const claims = (files: Awaited<ReturnType<typeof mount>>['files']) =>
+      files.filter((f) => f.containerPath.includes('claims'));
+    merge.mockClear();
+    expect(claims((await mount()).files)).toEqual([
+      { containerPath: CLAIMS_MCP_SERVER_PATH, content: CLAIMS_MCP_SERVER_JS },
+    ]);
+    expect(merge).toHaveBeenCalledOnce();
+    expect(JSON.stringify(merge.mock.calls)).not.toContain('haive-claims');
+    vi.mocked(configService.getFresh).mockResolvedValue('false');
+    expect(claims((await mount()).files)).toEqual([]);
+  },
+);
+
+it.each([true, false])(
+  'lists a tool only with a token and keeps responses private (token=%s)',
+  (hasToken) => {
+    // Exercise the generated module in a child with file and transport seams replaced before import.
+    const harness = `
  import fs from 'node:fs';
  import {syncBuiltinESMExports} from 'node:module';
- fs.readFileSync=path=>String(path).endsWith('/token')?'secret':JSON.stringify(${JSON.stringify(announcementTool)});
+ fs.readFileSync=path=>{
+   if(!String(path).endsWith('/token')) return JSON.stringify(${JSON.stringify(announcementTool)});
+   if(!${hasToken}) throw Error('missing token');
+   return 'secret';
+ };
  syncBuiltinESMExports();
  globalThis.fetch=async (url,options)=>{
  if(!url.endsWith('/claims-mcp/call')||options.headers.Authorization!=='Bearer secret')throw Error('CANARY');
  return new Response('CANARY',{status:JSON.parse(options.body).arguments.ok?200:403});
  };
  `;
-  const calls = [
-    { method: 'tools/list' },
-    ...['announce', 'announce', 'reply'].map((name, i) => ({
-      method: 'tools/call',
-      params: { name, arguments: { ok: i === 0 } },
-    })),
-  ];
-  const result = spawnSync(
-    process.execPath,
-    [
-      '--input-type=module',
-      '-e',
-      harness + CLAIMS_MCP_SERVER_JS.slice(CLAIMS_MCP_SERVER_JS.indexOf('\n')),
-    ],
-    {
-      env: { CLAIMS_MCP_API_URL: 'http://api:3001' },
-      input: calls.map((msg, id) => JSON.stringify({ id, ...msg })).join('\n') + '\n',
-      encoding: 'utf8',
-    },
-  );
-  expect(result.status).toBe(0);
-  expect(result.stdout + result.stderr).not.toMatch(/CANARY|secret/);
-  const replies = result.stdout
-    .trim()
-    .split('\n')
-    .map((s) => JSON.parse(s).result);
-  expect(replies[0].tools).toEqual([announcementTool]);
-  expect(replies[1].content[0].text).toBe('Accepted.');
-  expect(replies.slice(2).map((r) => r.isError)).toEqual([true, true]);
-});
+    const calls = [
+      { method: 'tools/list' },
+      ...['announce', 'announce', 'reply'].map((name, i) => ({
+        method: 'tools/call',
+        params: { name, arguments: { ok: i === 0 } },
+      })),
+    ];
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        harness + CLAIMS_MCP_SERVER_JS.slice(CLAIMS_MCP_SERVER_JS.indexOf('\n')),
+      ],
+      {
+        env: { CLAIMS_MCP_API_URL: 'http://api:3001' },
+        input: calls.map((msg, id) => JSON.stringify({ id, ...msg })).join('\n') + '\n',
+        encoding: 'utf8',
+      },
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout + result.stderr).not.toMatch(/CANARY|secret/);
+    const replies = result.stdout
+      .trim()
+      .split('\n')
+      .map((s) => JSON.parse(s).result);
+    if (!hasToken) {
+      expect(replies[0].tools).toEqual([]);
+      expect(replies.slice(1).map((r) => r.isError)).toEqual([true, true, true]);
+      return;
+    }
+    expect(replies[0].tools).toEqual([announcementTool]);
+    expect(replies[1].content[0].text).toBe('Accepted.');
+    expect(replies.slice(2).map((r) => r.isError)).toEqual([true, true]);
+  },
+);

@@ -1,5 +1,6 @@
 export {
   announcementTool,
+  announcementsEnabled,
   admitAnnouncement,
   claimCodingSteps,
   claimDispatchContext,
