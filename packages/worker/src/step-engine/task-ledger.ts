@@ -63,13 +63,17 @@ const LEGACY_FINGERPRINT_TAIL_LIMIT = 6000;
 // (line numbers, ports, php/db versions, round counters). Stripping them keeps the SAME
 // recurring statement stable while leaving genuinely different ones distinct.
 const FP_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-const FP_PATH_RE = /[/\\][^\s'"]+/g;
+// Replay replaces even a quoted storage path containing spaces with one [path].
+// Normalize it first so both forms lose the same suffix, including line numbers.
+const FP_QUOTED_PATH_RE = /(?<=")\/[^"\r\n]*(?=")|(?<=')\/[^'\r\n]*(?=')|(?<=`)\/[^`\r\n]*(?=`)/g;
+const FP_PATH_RE = /[/\\][^\s'"]+|(?<!\w)\[path\](?!\w)[^\s'"]*/g;
 const FP_DIGITS_RE = /\d+/g;
 
 function fingerprintOf(scope: string, text: string, tailLimit: number): string {
   const normalized = cleanText(text, tailLimit)
     .toLowerCase()
     .replace(FP_UUID_RE, '')
+    .replace(FP_QUOTED_PATH_RE, '[path]')
     .replace(FP_PATH_RE, '')
     .replace(FP_DIGITS_RE, '')
     .replace(/\s+/g, ' ')
