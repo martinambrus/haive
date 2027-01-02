@@ -640,8 +640,8 @@ a draft body or description. Confirmed absence, invalid candidate names (includi
 ENAMETOOLONG) and candidates proved to be outside the readable repository remain
 non-citations; a failed containment verification aborts too. This prevents repository-specific
 citations from entering the shared draft while avoiding deletion of possibly generic prose
-on a guessed presence verdict. Symbol and basename scans also stop enrichment on listing or
-read failures, while ignored directories and scan limits still allow a draft.
+on a guessed presence verdict. A failed citation check stops enrichment and keeps onboarding candidates local.
+This includes symbol and basename scan failures. Ignored directories and scan limits still allow a draft.
 
 `reconcileKbAuthorEntryOnTaskEnd` is shared by ordinary worker failure, Stop settlement and
 Cancel teardown. Failure (including Stop alone) marks a skeleton or enriching entry failed and
