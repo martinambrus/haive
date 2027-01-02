@@ -167,6 +167,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1086 · Parked audit bundle: undo checkout ownership
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:50Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T637 item 1 (a settled Undo retry finds the checkout to hand back only from the report's directory, so a repository root moved by the first run keeps root-owned files).
+
 ### T1085 · feature · Parsimony P1: delivered change size per CLI and served model in statistics
 
 status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T00:38Z (U1a in review: PR #2016; U1b built, fix round 1 running) · kind: feature · approved: owner 2027-01-01 night run (pick open plans; session approves its own plans) · priority: P2
@@ -4618,7 +4624,7 @@ Worker `sandbox/login-container-reaper.ts` and shared `cli-login-lease.ts` unles
 
 ### T637 · FNF[undo-resync-lows] · Undo re-sync Retry lows (+7)
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: #1121 reviews 2026-11-13 · priority: P4
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: #1121 reviews 2026-11-13 · priority: P4 · item 1 taken in T1086 (parked audit)
 Worker `step-engine/undo-left-merge.ts`, web `task-left-merge-banner.tsx` unless named.
 
 1. MEDIUM, PRE-EXISTING: a settled retry finds the checkout to hand back from the report's directory only (~:556-566), while the first run may have moved the repository root (`holders[0]`, ~:592); when they differ, a retry skips the hand-back and still records completion, leaving root-owned files. Fix: derive the settled checkout from the repository's worktree holders.
