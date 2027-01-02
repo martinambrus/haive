@@ -18,8 +18,18 @@ import {
 } from './11-phase-8-learning.js';
 import { extractMarkdownSections, chunkSection } from '../onboarding/_rag-chunkers.js';
 
-const origin = { taskId: 'original-task', date: '2026-11-14T01:02:03.000Z' };
-const update = { taskId: 'correcting-task', date: '2026-11-15T01:02:03.000Z' };
+const origin = {
+  taskId: 'original-task',
+  date: '2026-11-14T01:02:03.000Z',
+  cli: 'openrouter',
+  model: 'vendor/model:free',
+};
+const update = {
+  taskId: 'correcting-task',
+  date: '2026-11-15T01:02:03.000Z',
+  cli: 'codex',
+  model: null,
+};
 let worktree: string;
 afterEach(async () => {
   if (worktree) await rm(worktree, { recursive: true, force: true });
@@ -127,6 +137,8 @@ describe('learning provenance through workflow readers and writer', () => {
       expect(chunk.content).toContain('Use src/a.ts:7.');
       expect(chunk.content).not.toContain(origin.taskId);
       expect(chunk.content).not.toContain(origin.date);
+      expect(chunk.content).not.toContain(origin.cli);
+      expect(chunk.content).not.toContain(origin.model);
       expect(chunk.content).not.toContain('haive-learning-provenance');
     }
   });

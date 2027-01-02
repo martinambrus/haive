@@ -4,6 +4,16 @@ import { z } from 'zod';
 /** Retain the origin and the last five corrections; older update records are dropped. */
 export const LEARNING_UPDATE_HISTORY_MAX = 5;
 
+// A bad identity must not discard the rest of the stamp or break the enclosing HTML comment.
+const cliSchema = z
+  .string()
+  .max(64)
+  .regex(/^[a-z0-9][a-z0-9_-]*$/);
+const modelSchema = z
+  .string()
+  .max(256)
+  .refine((value) => value.trim().length > 0 && !/[<>\p{Cc}\p{Zl}\p{Zp}]/u.test(value));
+
 const stampSchema = z.object({
   taskId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
   date: z.iso.datetime(),
@@ -12,6 +22,8 @@ const stampSchema = z.object({
     .string()
     .regex(/^[a-f0-9]{64}(?::[a-f0-9]{64})?$/)
     .optional(),
+  cli: cliSchema.nullable().catch(null).optional(),
+  model: modelSchema.nullable().catch(null).optional(),
 });
 const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const provenanceSchema = z.object({
@@ -102,7 +114,12 @@ export function stampLearningRecord(
   if (!Number.isInteger(historyMax) || historyMax < 1 || historyMax > LEARNING_UPDATE_HISTORY_MAX) {
     throw new Error('Invalid learning provenance history limit');
   }
-  const checkedStamp = stampSchema.parse(stamp);
+  // Only new stamps get explicit nulls. Parsing an older record must keep absent keys absent.
+  const checkedStamp = stampSchema.parse({
+    ...stamp,
+    cli: stamp.cli ?? null,
+    model: stamp.model ?? null,
+  });
   const afterHash = bodyHash(proposedContent);
   const provenance: LearningProvenance =
     priorFile === null

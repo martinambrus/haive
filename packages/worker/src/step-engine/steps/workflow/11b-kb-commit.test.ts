@@ -144,6 +144,11 @@ describe('11b knowledge changes', () => {
       tasks: schema.tasks,
       users: schema.users,
     });
+    // Step 11 looks up the writing invocation for learning provenance. The fake cannot
+    // answer a relational `with`, and this file tests commits, not provenance.
+    (fake.db.query as Record<string, unknown>).cliInvocations = {
+      findFirst: async () => undefined,
+    };
     const taskId = randomUUID();
     const worktree = opts.worktree === false ? {} : { worktreePath: dir };
     fake.insert(schema.taskSteps, {

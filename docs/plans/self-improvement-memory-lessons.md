@@ -1,13 +1,13 @@
 # Self-Improvement Memory lessons for Haive
 
 > **P0 built** 2026-12-13 (see its section and `docs/architecture/step-guidance.md`); **P1 built** 2026-12-13 (see
-> its section and `docs/architecture/fix-loop.md`); P2 not started. Written 2026-11-20 as findings and phases. One source is reviewed:
+> its section and `docs/architecture/fix-loop.md`); **P2 implemented** 2027-01-02. Written 2026-11-20 as findings and phases. One source is reviewed:
 > "Self-Improvement Memory Enables Continual Recursive Self-Improvement" (arXiv 2611.18856, v1
 > 2026-11-13, Google Cloud AI, Google DeepMind, Penn State). Every Haive claim was read on `main`
 > `3eb626748` on 2026-11-20. Resolve references by symbol; line numbers are hints and drift. Keep
 > this file current by editing the section a change belongs to: a decision moves from Open
 > decisions to Decided, a shipped phase gets its status in its own section and in `README.md`.
-> Recommended order: P0, then P1; P2 waits for a trigger in `agent-memory-lessons.md`.
+> Recommended order: P0, then P1. P2 was approved by the owner on 2027-01-02 and built (T1118).
 
 ## Context
 
@@ -94,7 +94,7 @@ is the line between this plan and the self-rating loops that degraded.
 | Change | `step_guidance.guidance`; the fix round's diff | None |
 | Predicted fixes | None | P1 |
 | Observed outcome | `step_guidance.occurrences` counts recurrence, including after the item was applied; `review_findings.recurrence_count` per (reviewer, path) | P0: recurrence after application is not separated; P1: nothing ties a round's outcome to its attempt |
-| Provenance | `step_guidance.provider_family`, `source_task_id`; learning P1.2 stamp has task and time | P2: learning stamp has no CLI or model |
+| Provenance | `step_guidance.provider_family`, `source_task_id`; learning P1.2 stamp has task, time, CLI family and served model (P2) | None |
 | Whole record read by the selector | 11e form shows `seen Nx`; the tooling page lists items | P0: no "applied in N tasks, re-raised in M" |
 
 ## P0: learned step guidance records whether it held
@@ -208,13 +208,15 @@ findings insert falls back to the parsed seat output, and a measurement failure 
 Retry of 07 inside one START keeps the first pass's claim (first wins). The before/after measurement is owed once
 comparable tasks have run: pilot n=0 at ship.
 
-## P2: CLI and model in learning provenance (gated)
+## P2: CLI and model in learning provenance (built 2027-01-02)
 
 The P1.2 provenance stamp on step 11 learnings (`learning-reconcile.md`, "Learning provenance")
 records task id, time and hashes. Add the CLI family and model of the writing invocation, so a
 person, and any later consolidation (G1), can weigh a learning written under another model the
-way the paper's reading guidance does. Build only when a P3 trigger in `agent-memory-lessons.md`
-fires; the 2026-11-19 pilot fired none.
+way the paper's reading guidance does. It was gated on a P3 trigger in `agent-memory-lessons.md`
+(the 2026-11-19 pilot fired none); the owner lifted the gate on 2027-01-02 and T1118 built it.
+The fields are optional on `version: 1`, `null` when unknown: Codex and Amp runs usually carry no
+served model.
 
 ## Open decisions
 

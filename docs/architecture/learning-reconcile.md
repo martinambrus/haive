@@ -105,6 +105,17 @@ Each learning written by `applyLearningOps` carries a trailing HTML comment in t
 `haive-learning-provenance` namespace. Its JSON has `version: 1`, `origin` and `updates`. An
 insert's origin records the writer's task id, UTC ISO timestamp and `bodyHash`; an update
 retains that origin and appends its own task id, UTC timestamp, `beforeHash` and `afterHash`.
+Each new origin and update also records `cli` (the provider family id, up to 64 characters)
+and `model` (the adapter's `model_identity.served`, up to 256 UTF-16 code units). Step 11
+looks up the invocation that supplied the approved proposal by invocation, task and step-row
+id. Requested, configured and billed models are never substitutes for the served model.
+Missing or invalid values become `null` independently. Neither field accepts line breaks
+or HTML comment delimiters. Deterministic fallback entries have two nulls.
+
+Both fields are optional in version 1 so existing origins and updates keep their original
+shape. A correction attributes only the new update. Neither field participates in operation
+identity, and replay never rewrites an earlier stamp to add them.
+
 `LEARNING_UPDATE_HISTORY_MAX` is **5**: origin is retained indefinitely, the last five updates
 are retained, and older update records are dropped. Stamps optionally carry an `operationId`:
 two SHA-256 hashes separated by a colon. The prefix identifies the task/step row, round and

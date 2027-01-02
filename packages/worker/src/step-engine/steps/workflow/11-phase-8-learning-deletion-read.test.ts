@@ -46,6 +46,7 @@ async function deletedLearning(id = 'rule') {
     workspacePath: worktree,
     repoPath: worktree,
     db: {
+      query: { cliInvocations: { findFirst: async () => undefined } },
       insert: () => ({ values: () => ({ onConflictDoNothing: async () => {} }) }),
     },
     logger: { info: vi.fn(), warn: vi.fn() },
