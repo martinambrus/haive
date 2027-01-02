@@ -552,6 +552,26 @@ outside that guard, so a refusal or a failed lock query behaves as any stale wri
 refusal stops scoring, and any other error is logged and the task completes unscored (the completion is epoch-fenced). Both event types are hidden from Activity and returned by the events API only with `?type=`. The 08b, 07b and 08a fixers ask
 for a root cause but record no attempt yet (`self-improvement-memory-lessons.md` P1 scope).
 
+## Flaky tests
+
+After a test failure, 08 and each 08b runner group get one immediate rerun before any
+repair. Vitest and Playwright use `--last-failed`, pytest uses node IDs, PHPUnit uses
+`--filter` and Jest uses a file and an anchored name filter for a single failing suite.
+An opaque command, unsupported filter or incomplete set of IDs (at most 50, each up to
+512 characters) leaves the failure in place and records why. A successful exit must also
+report as many passes as there were failures. Only then does the slot count as passed
+and skip repair. Other failed checks still route normally.
+
+The step stores `testReruns` with the classification, IDs, elapsed milliseconds and both
+output excerpts. Gate 2 shows the evidence from the latest 12 completed 08 and 08b rows
+of the selected producers, including earlier rounds. The 08b fixer sees up to five distinct
+flaky names, 80 characters each, fenced as repository data. The worker reads the latest
+50 completed checks from the preceding 25 tasks in that repository within 30 days.
+
+Fixers must report an unresolved cause with evidence and never hide failures with skips,
+fixed waits, retries or repeated runs. A deletion requires a written reason. Gate 2 shows
+it in the tester notes or the fix attempt's change description.
+
 ## Test edits during a repair
 
 The implementation fix prompt, 08b's fix passes and the DAG fix coder share

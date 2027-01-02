@@ -3,7 +3,7 @@
 > **P0 built** 2026-12-13 (reviewer personas from the fork point, seats declared by the step); **P2 built** 2026-12-13 (every
 > verify and review result stamped with the tree it read, gates show stale, changed during the check or unknown; observe
 > mode); **P1 built** 2026-12-14 (check-tamper detector on every writing pass, observe mode); **P3 built** 2026-12-23
-> (stamp column, opt-in commit trailer and the gate 2 signal modes, all off); **P5 partially implemented** 2027-01-02 (property tests in 08b; differential tests need a mechanism, see P5); **P7 built** 2027-01-02 (opt-in task outcomes, Statistics and Step 11); P4, P6 and P8-P10 approved 2027-01-02, not yet built (written 2026-11-19). One source is reviewed:
+> (stamp column, opt-in commit trailer and the gate 2 signal modes, all off); **P4 built** 2027-01-02 (flaky test detection and repair guidance); **P5 partially implemented** 2027-01-02 (property tests in 08b; differential tests need a mechanism, see P5); **P7 built** 2027-01-02 (opt-in task outcomes, Statistics and Step 11); P6 and P8-P10 approved 2027-01-02, not yet built (written 2026-11-19). One source is reviewed:
 > Addy Osmani's "How the Claude Code team thinks about verification" (claude.dev blog). Every Haive
 > claim was read on `main` `bc0b9bc85` on 2026-11-19. Resolve references by symbol; line numbers are
 > hints and drift. Keep this file current by editing the section a change belongs to: a decision
