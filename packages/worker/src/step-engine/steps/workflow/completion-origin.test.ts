@@ -31,7 +31,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-async function setup(kind: string, presetPush?: boolean) {
+async function setup(kind: string, presetPush?: boolean, pushRequested = true) {
   const root = await mkdtemp(path.join(tmpdir(), 'completion-origin-'));
   dirs.push(root);
   const repo = path.join(root, 'repo');
@@ -67,7 +67,7 @@ async function setup(kind: string, presetPush?: boolean) {
     worktreePath: wt,
     branchName: 'feature',
     baseBranch: 'main',
-    pushRequested: true,
+    pushRequested,
   };
   const ctx = {
     repoPath: repo,
@@ -111,7 +111,7 @@ for (const step of steps) {
         })),
       ),
     )(
-      'completes $action with the $kind refusal recorded and no transport',
+      'records the $kind refusal for $action and fails requested onboarding pushes without transport',
       async ({ kind, action }) => {
         const { ctx, bare, reason } = await setup(kind);
         const run = vi.spyOn(gitExec, 'gitRun');
@@ -138,16 +138,30 @@ for (const step of steps) {
             ),
           ).toBe(false);
         }
-        const values = step === worktreeCleanupStep ? { action } : extractFormDefaults(form!);
-        const result = await step.apply!(ctx, {
+        const candidate = step === worktreeCleanupStep ? { action } : extractFormDefaults(form!);
+        const validated = validateFormValues(form!, candidate);
+        expect(validated.success).toBe(true);
+        if (!validated.success) throw new Error('expected valid defaults');
+        const values = validated.data;
+        const applied = step.apply!(ctx, {
           detected,
           formValues: values,
           iteration: 0,
           previousIterations: [],
           llmOutput: null,
         } as never);
-        if (step !== worktreeCleanupStep)
-          expect(result).toMatchObject({ pushed: false, message: expect.stringContaining(reason) });
+        let result;
+        if (step === onboardingPushStep) {
+          await expect(applied).rejects.toThrow(reason);
+          result = await applied.catch((error: Error) => ({ message: error.message }));
+        } else {
+          result = await applied;
+          if (step === gate4PushStep)
+            expect(result).toMatchObject({
+              pushed: false,
+              message: expect.stringContaining(reason),
+            });
+        }
         expect(
           run.mock.calls.some(([, args]) =>
             args.some((a) => ['push', 'pull', 'fetch', 'ls-remote'].includes(a)),
@@ -210,3 +224,22 @@ it.each([true, false, undefined])(
     else await expect(result).resolves.toMatchObject({ pushed: false, message: reason });
   },
 );
+
+it('keeps an unrequested onboarding origin refusal as a skipped push', async () => {
+  const { ctx, reason } = await setup('git', undefined, false);
+  expect(await onboardingPushStep.shouldRun!(ctx)).toBe(false);
+  const detected = await onboardingPushStep.detect!(ctx);
+  const form = await onboardingPushStep.form!(ctx, detected);
+  const validated = validateFormValues(form!, extractFormDefaults(form!));
+  expect(validated.success).toBe(true);
+  if (!validated.success) throw new Error('expected valid defaults');
+  await expect(
+    onboardingPushStep.apply!(ctx, {
+      detected,
+      formValues: validated.data,
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: null,
+    }),
+  ).resolves.toMatchObject({ pushed: false, message: reason });
+});
