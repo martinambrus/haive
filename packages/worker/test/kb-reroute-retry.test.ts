@@ -115,6 +115,7 @@ it.each(['next promotion', 'later work', 'unknown outcome'])(
       throw new Error('retry later failure');
     };
     await expect(knowledgeAcquisitionStep.apply(context, args)).rejects.toThrow();
+    expect(h.drafts).toHaveLength(2);
     for (const [i, p] of paths.entries()) {
       const local = await readFile(path.join(repo, '.haive-data/knowledge_base', p), 'utf8').catch(
         () => null,
@@ -131,6 +132,18 @@ it.each(['next promotion', 'later work', 'unknown outcome'])(
   },
 );
 
+it('allows the draft purge when the original is already restored', async () => {
+  const { restoreKbReroutes } =
+    await import('../src/step-engine/steps/onboarding/_kb-reroute-recovery.js');
+  const first = await restoreKbReroutes(repo, 'task');
+  await first.rememberReroute('a.md', '# Original');
+  await restoreKbReroutes(repo, 'task');
+  const warn = vi.fn();
+  const retry = await restoreKbReroutes(repo, 'task', { warn });
+  expect(retry.canPurgeDrafts).toBe(true);
+  expect(warn).not.toHaveBeenCalled();
+});
+
 it('preserves a newer local file when replaying the recovery journal', async () => {
   const { restoreKbReroutes } =
     await import('../src/step-engine/steps/onboarding/_kb-reroute-recovery.js');
@@ -138,10 +151,52 @@ it('preserves a newer local file when replaying the recovery journal', async () 
   await remember('a.md', '# Original');
   await mkdir(path.join(repo, '.haive-data/knowledge_base'), { recursive: true });
   await writeFile(path.join(repo, '.haive-data/knowledge_base/a.md'), '# Newer local edit');
-  await restoreKbReroutes(repo, 'task');
+  const warn = vi.fn();
+  const recovery = await restoreKbReroutes(repo, 'task', { warn });
+  expect(recovery.canPurgeDrafts).toBe(false);
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ code: 'EEXIST' }),
+    expect.stringMatching(/keeping promoted drafts/i),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toMatch(/a\.md|Original|Newer local edit/);
   expect(await readFile(path.join(repo, '.haive-data/knowledge_base/a.md'), 'utf8')).toBe(
     '# Newer local edit',
   );
+});
+
+it('keeps the first original across three runs when its replacement is also ticked', async () => {
+  const kb = path.join(repo, '.haive-data/knowledge_base');
+  const page = 'ARCHITECTURE.md';
+  await mkdir(kb, { recursive: true });
+  await writeFile(path.join(kb, page), '# A');
+  await writeFile(path.join(kb, 'other.md'), '# B');
+  h.promote.mockImplementation(async (_db, { title, body }) => {
+    h.drafts.push({ title, body });
+    return { id: title, deduped: false };
+  });
+  const apply = (placements: { path: string; scope?: string; canonical?: string }[]) =>
+    knowledgeAcquisitionStep.apply(ctx(), {
+      iteration: 0,
+      previousIterations: [],
+      detected,
+      formValues: { selectedTopics: [], rerouteGlobal: [page] },
+      llmOutput: { placements },
+    });
+  const move = { path: page, scope: 'global' };
+  await apply([move, { path: 'other.md', canonical: 'ARCHITECTURE' }]);
+  expect(h.drafts.map((d) => d.body)).toEqual(['# A']);
+  expect(await readFile(path.join(kb, page), 'utf8')).toBe('# B');
+
+  const second = await apply([move]);
+  // The journal still holds A for this path, so the ticked move of B is refused with a note
+  // and no unannounced global draft of B is made.
+  expect(h.drafts.map((d) => d.body)).toEqual(['# A']);
+  expect(second.degradedNote).toContain(`did not move \`${page}\``);
+  expect(second.degradedNote).not.toMatch(/journal is unavailable/);
+  expect(await readFile(path.join(kb, page), 'utf8')).toBe('# B');
+  await apply([]);
+  expect(h.drafts.map((d) => d.body)).toContain('# A');
+  expect(await readFile(path.join(kb, page), 'utf8')).toBe('# B');
 });
 
 it('keeps recovery bodies out of a full-tree onboarding Git stage', async () => {

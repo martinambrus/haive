@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -100,6 +100,563 @@ const apply = (
 describe('08 global entries and descriptions', () => {
   const failure = Object.assign(new Error('private storage path'), { code: 'EIO' });
   const local = entry({ id: 'local', category: 'general', scope: 'local' });
+
+  it('keeps an unticked page when an earlier placement targets it', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const kept = 'CODING_STANDARDS.md';
+    await writeFile(path.join(kb, kept), '# Keep this');
+    await writeFile(path.join(kb, 'other.md'), '# Other');
+    const out = await apply(
+      {
+        placements: [
+          { path: 'other.md', canonical: 'CODING_STANDARDS' },
+          { path: kept, scope: 'global' },
+        ],
+      },
+      { rerouteGlobal: [] },
+    );
+
+    expect(await readFile(path.join(kb, kept), 'utf8')).toBe('# Keep this');
+    expect(await readFile(path.join(kb, 'other.md'), 'utf8')).toBe('# Other');
+    expect(out.removedPaths).toBeUndefined();
+    expect(out.degradedNote).toMatch(/other\.md.*CODING_STANDARDS\.md/);
+  });
+
+  it.each([true, false])(
+    'protects a ticked source from an update (promoted: %s)',
+    async (promoted) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      const kept = 'CODING_STANDARDS.md';
+      await writeFile(path.join(kb, kept), '# Original');
+      await writeFile(path.join(kb, 'old.md'), '# Old');
+      await writeFile(path.join(kb, 'other.md'), '# Other');
+      if (!promoted) h.promote.mockResolvedValueOnce(null);
+
+      const out = await apply(
+        {
+          updates: [{ ...entry(), path: 'old.md', canonical: 'CODING_STANDARDS' }],
+          placements: [
+            { path: kept, scope: 'global' },
+            { path: 'other.md', canonical: 'CODING_STANDARDS' },
+          ],
+        },
+        { rerouteGlobal: [kept] },
+      );
+
+      expect(h.promote.mock.calls[0]?.[1].body).toBe('# Original');
+      expect(await readFile(path.join(kb, 'old.md'), 'utf8')).toBe('# Old');
+      expect(await readFile(path.join(kb, kept), 'utf8')).toBe(promoted ? '# Other' : '# Original');
+      expect(out.written.some((row) => row.source === 'updated')).toBe(false);
+      if (!promoted) expect(out.removedPaths).toBeUndefined();
+    },
+  );
+
+  it('updates an unticked legacy source and protects the saved update from merged deletions', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(path.join(kb, 'legacy'), { recursive: true });
+    const kept = 'legacy/notes.md';
+    await writeFile(path.join(kb, kept), '# Original');
+    await writeFile(path.join(kb, 'other.md'), '# Other');
+    const out = await apply({
+      updates: [
+        { ...local, path: kept },
+        { ...local, path: 'other.md', mergedFrom: [kept, 'legacy//notes.md'] },
+      ],
+      placements: [{ path: '.claude/knowledge_base/' + kept, scope: 'global' }],
+    });
+
+    expect(await readFile(path.join(kb, kept), 'utf8')).toContain('# No inline SVG');
+    expect(out.mergedRemoved).toBeUndefined();
+    expect(out.written).toMatchObject([
+      { id: kept, source: 'updated' },
+      { id: 'other.md', source: 'updated' },
+    ]);
+    expect(out.degradedNote).toBeUndefined();
+  });
+
+  it('explains which updates a move, an occupied destination and a prior merge blocked', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(path.join(kb, 'legacy'), { recursive: true });
+    const kept = 'legacy/keep.md';
+    const folded = 'legacy/folded.md';
+    for (const name of [kept, folded, 'other.md', 'old.md', 'ARCHITECTURE.md'])
+      await writeFile(path.join(kb, name), '# Original');
+    const out = await apply(
+      {
+        updates: [
+          { ...local, path: 'other.md', mergedFrom: [folded, kept] },
+          { ...local, path: kept },
+          { ...local, path: folded },
+          { ...local, path: 'old.md', canonical: 'ARCHITECTURE' },
+        ],
+        placements: [{ path: kept, scope: 'global' }],
+      },
+      { rerouteGlobal: [kept] },
+    );
+
+    expect(out.mergedRemoved).toEqual([folded]);
+    expect(h.promote.mock.calls[0]?.[1].body).toBe('# Original');
+    expect(out.degradedNote).toMatch(/keep\.md.*reserved for a move/i);
+    expect(out.degradedNote).toMatch(/folded\.md.*already merged/i);
+    expect(out.degradedNote).toMatch(/old\.md.*ARCHITECTURE\.md.*already in use/i);
+  });
+
+  it('reports a duplicate update without retaining the saved draft', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(path.join(kb, 'old.md'), '# Original');
+    const bodyPath = '.haive/kb-draft/rule.md';
+    await mkdir(path.dirname(path.join(repo, bodyPath)), { recursive: true });
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nFirst update.\n');
+    const update = { path: 'old.md', title: 'First', bodyPath };
+    const out = await apply({ updates: [update, update] });
+
+    expect(await readFile(path.join(kb, 'old.md'), 'utf8')).toContain('First update.');
+    expect(out.degradedNote).toMatch(/second update.*old\.md/i);
+    expect(out.degradedNote).not.toMatch(/not saved/i);
+    await expect(readFile(path.join(repo, bodyPath))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each([
+    ['ARCHITECTURE', 'Second'],
+    ['API_REFERENCE', 'First'],
+    ['API_REFERENCE', 'Second'],
+  ])(
+    'keeps a second update with a different destination or body (%s, %s)',
+    async (canonical, text) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      await writeFile(path.join(kb, 'old.md'), '# Original');
+      const bodyPath = '.haive/kb-draft/second.md';
+      await mkdir(path.dirname(path.join(repo, bodyPath)), { recursive: true });
+      const body = '## Rule\n\n' + text + '\n';
+      await writeFile(path.join(repo, bodyPath), body);
+      const update = { path: 'old.md', title: 'Page' };
+      const out = await apply({
+        updates: [
+          { ...update, canonical: 'ARCHITECTURE', sections: [{ heading: 'Rule', body: 'First' }] },
+          { ...update, canonical, bodyPath },
+        ],
+      });
+
+      expect(out.written).toHaveLength(1);
+      expect(await readFile(path.join(kb, 'ARCHITECTURE.md'), 'utf8')).toContain('First');
+      expect.soft(out.degradedNote).toMatch(/not saved.*old\.md.*another update/i);
+      expect(await readFile(path.join(repo, bodyPath), 'utf8')).toBe(body);
+    },
+  );
+
+  it('does not resume a competing move onto an identical ticked source', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const target = 'ARCHITECTURE.md';
+    for (const name of [target, 'other.md']) await writeFile(path.join(kb, name), '# Same');
+    const out = await apply(
+      {
+        placements: [
+          { path: 'other.md', canonical: 'ARCHITECTURE' },
+          { path: target, scope: 'global' },
+        ],
+      },
+      { rerouteGlobal: [target] },
+    );
+
+    expect(h.promote).toHaveBeenCalledOnce();
+    expect(out.removedPaths).toEqual(['.haive-data/knowledge_base/ARCHITECTURE.md']);
+    expect(await readFile(path.join(kb, 'other.md'), 'utf8')).toBe('# Same');
+  });
+
+  it('protects a resumed destination from a later update and placement', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const target = 'ARCHITECTURE.md';
+    const content = '# Page\n\n## Rule\n\nSaved\n';
+    await writeFile(path.join(kb, target), content);
+    await writeFile(path.join(kb, 'old.md'), '# Original');
+    const out = await apply({
+      updates: [
+        {
+          path: 'old.md',
+          canonical: 'ARCHITECTURE',
+          title: 'Page',
+          sections: [{ heading: 'Rule', body: 'Saved' }],
+        },
+        { ...local, path: target },
+      ],
+      placements: [{ path: target, canonical: 'API_REFERENCE' }],
+    });
+
+    expect(out.removedPaths).toEqual(['.haive-data/knowledge_base/old.md']);
+    expect(await readFile(path.join(kb, target), 'utf8')).toBe(content);
+    expect(out.degradedNote).toMatch(/not saved.*ARCHITECTURE\.md.*reserved for a move/);
+  });
+
+  it.each(['updates', 'placements'])(
+    'completes interrupted %s only for identical bytes',
+    async (kind) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      const src = path.join(kb, 'old.md');
+      const dest = path.join(kb, 'ARCHITECTURE.md');
+      await writeFile(src, '# Original');
+      const output = { [kind]: [{ ...local, path: 'old.md', canonical: 'ARCHITECTURE' }] };
+      const remove = fsSafe.removeNoFollow;
+      const spy = vi
+        .spyOn(fsSafe, 'removeNoFollow')
+        .mockImplementation(async (anchor, rel, opts) => {
+          if (rel.endsWith('/old.md')) throw failure;
+          return remove(anchor, rel, opts);
+        });
+      await apply(output);
+      spy.mockRestore();
+      const content = await readFile(dest);
+      expect(await readFile(src, 'utf8')).toBe('# Original');
+
+      await writeFile(dest, Buffer.concat([content, Buffer.from('!')]));
+      expect((await apply(output)).degradedNote).toMatch(/already in use/);
+      expect(await readFile(src, 'utf8')).toBe('# Original');
+
+      await writeFile(dest, content);
+      const retry = await apply(output);
+      expect(retry.degradedNote).toBeUndefined();
+      expect(retry.removedPaths).toEqual(['.haive-data/knowledge_base/old.md']);
+      expect(await readFile(dest)).toEqual(content);
+      await expect(readFile(src)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it.each(['updates', 'placements'])('releases the destination after failed %s', async (kind) => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(path.join(kb, 'first.md'), '# First');
+    await writeFile(path.join(kb, 'second.md'), '# Second');
+    const write = fsSafe.writeFileNoFollow;
+    let fail = true;
+    vi.spyOn(fsSafe, 'writeFileNoFollow').mockImplementation(async (anchor, rel, data, opts) => {
+      if (fail && rel.endsWith('/ARCHITECTURE.md')) {
+        fail = false;
+        throw failure;
+      }
+      return write(anchor, rel, data, opts);
+    });
+    const out = await apply({
+      [kind]: ['first', 'second'].map((name) => ({
+        ...local,
+        path: name + '.md',
+        title: name,
+        canonical: 'ARCHITECTURE',
+      })),
+    });
+
+    expect(out.written).toMatchObject([{ id: 'second.md' }]);
+    expect(await readFile(path.join(kb, 'first.md'), 'utf8')).toBe('# First');
+    expect(await readFile(path.join(kb, 'ARCHITECTURE.md'), 'utf8')).toMatch(/^# second/i);
+  });
+
+  it('bounds INDEX headings and skips front matter and commented headings', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(
+      path.join(kb, 'short.md'),
+      [
+        '---',
+        '# YAML',
+        '---',
+        '# One',
+        '<!--',
+        '# Hidden',
+        '-->',
+        '# Two',
+        '# Three',
+        '# Four',
+        '# Five',
+        '# Six',
+      ].join('\r\n'),
+    );
+    const longPath = 'a'.repeat(200) + '.md';
+    await writeFile(path.join(kb, longPath), '# ' + 'x'.repeat(201));
+    await apply({});
+    const rows = (await readFile(path.join(kb, 'INDEX.md'), 'utf8')).split('\n');
+    expect(rows).toContain('- short.md - One · Two · Three · Four · Five');
+    expect(rows).toContain(`- ${longPath} - ${'x'.repeat(199)}…`);
+  });
+
+  it('keeps INDEX headings after comment markers in inline code', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(
+      path.join(kb, 'comments.md'),
+      '# Use `<!--` here\nSee ``a ` <!--`` too.\n# Next <!-- hidden -->\n# Last',
+    );
+    await apply({});
+    expect(await readFile(path.join(kb, 'INDEX.md'), 'utf8')).toContain(
+      '- comments.md - Use `<!--` here · Next · Last',
+    );
+  });
+
+  it('keeps INDEX heading words after an inline comment', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(
+      path.join(kb, 'inline.md'),
+      '# Deploy <!-- note --> safely\n# Deploy <!-- note --> quickly\n# Split <!--\nhidden\n--> tail',
+    );
+    await apply({});
+    expect(await readFile(path.join(kb, 'INDEX.md'), 'utf8')).toContain(
+      '- inline.md - Deploy safely · Deploy quickly · Split',
+    );
+  });
+
+  it('summarises unconfirmed global drafts with their final local outcomes', async () => {
+    h.promote.mockResolvedValue(null);
+    const out = await apply(
+      {
+        entries: [entry(), entry({ id: 'other' }), entry({ id: 'INDEX', category: 'general' })],
+      },
+      { selectedTopics: ['no-inline-svg', 'other', 'INDEX'] },
+    );
+
+    expect(out.degradedNote?.match(/global/gi)).toHaveLength(1);
+    expect(out.degradedNote).toMatch(/3 topics.*2 locally.*1.*not saved/i);
+    expect(out.degradedNote).not.toContain('tried');
+  });
+
+  it.each(['placements', 'updates'])(
+    'protects an unlisted vendor page from %s with EEXIST',
+    async (kind) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      const dest = 'TECH_PATTERNS/vendor/INDEX.md';
+      await mkdir(path.dirname(path.join(kb, dest)), { recursive: true });
+      await writeFile(path.join(kb, dest), '# Keep me');
+      await writeFile(path.join(kb, 'old.md'), '# Original');
+      const spy = vi.spyOn(fsSafe, 'writeFileNoFollow');
+      const out = await apply({
+        [kind]: [{ ...local, path: 'old.md', category: 'tech_pattern', tech: 'vendor' }],
+      });
+
+      expect.soft(await readFile(path.join(kb, dest), 'utf8')).toBe('# Keep me');
+      const attempt = spy.mock.calls.findIndex(([, rel]) => rel.endsWith(dest));
+      expect(attempt).toBeGreaterThanOrEqual(0);
+      await expect(spy.mock.results[attempt]!.value).rejects.toMatchObject({ code: 'EEXIST' });
+      expect(await readFile(path.join(kb, 'old.md'), 'utf8')).toBe('# Original');
+      expect(out.degradedNote).toContain(dest);
+      expect(out.written).toEqual([]);
+    },
+  );
+
+  it.each(['failed update', 'occupied local topic'])(
+    'keeps the staged body on %s',
+    async (reason) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      await writeFile(path.join(kb, 'local.md'), '# Original');
+      const bodyPath = '.haive/kb-draft/rule.md';
+      await mkdir(path.dirname(path.join(repo, bodyPath)), { recursive: true });
+      await writeFile(path.join(repo, bodyPath), '## Rule\n\nNew text.\n');
+      const topic = { ...local, sections: undefined, bodyPath };
+      const update = reason === 'failed update';
+      if (update) {
+        const write = fsSafe.writeFileNoFollow;
+        vi.spyOn(fsSafe, 'writeFileNoFollow').mockImplementation(
+          async (anchor, rel, data, opts) => {
+            if (rel.endsWith('/local.md')) throw failure;
+            return write(anchor, rel, data, opts);
+          },
+        );
+      }
+      const out = await apply(
+        update ? { updates: [{ ...topic, path: 'local.md' }] } : { entries: [topic] },
+        { selectedTopics: ['local'] },
+      );
+
+      expect(out.written).toEqual([]);
+      expect(out.degradedNote).toMatch(/not saved.*local/i);
+      if (update) expect(out.degradedNote).toMatch(/write failed.*EIO/i);
+      expect(out.degradedNote).not.toContain('private storage path');
+      expect(await readFile(path.join(kb, 'local.md'), 'utf8')).toBe('# Original');
+      expect(await readFile(path.join(repo, bodyPath), 'utf8')).toContain('New text.');
+    },
+  );
+
+  async function stagedTopic(id: string) {
+    const bodyPath = '.haive/kb-draft/topic.md';
+    await mkdir(path.dirname(path.join(repo, bodyPath)), { recursive: true });
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nKeep this draft.\n');
+    return { ...local, id, sections: undefined, bodyPath };
+  }
+
+  it.each(['invalid', 'linked'])('keeps a refused local draft (%s path)', async (kind) => {
+    const topic = await stagedTopic(kind === 'invalid' ? '../escape' : 'linked');
+    const patterns = path.join(repo, '.haive-data/knowledge_base/TECH_PATTERNS');
+    if (kind === 'linked') {
+      await mkdir(patterns, { recursive: true });
+      await symlink(repo, path.join(patterns, 'drupal'));
+      topic.category = 'tech_pattern';
+    }
+    const out = await apply({ entries: [topic] }, { selectedTopics: [topic.id] });
+
+    expect(out.written).toEqual([]);
+    expect.soft(out.degradedNote).toMatch(/not saved.*No inline SVG.*path.*refused/i);
+    expect(out.degradedNote ?? '').not.toContain(repo);
+    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+  });
+
+  it('keeps an update draft for an unknown path', async () => {
+    const topic = await stagedTopic('update');
+    const unknown = path.join(repo, 'unknown.md');
+    const out = await apply({ updates: [{ ...topic, path: unknown }] });
+
+    expect(out.unknownPaths).toEqual([unknown]);
+    expect.soft(out.degradedNote).toMatch(/not saved.*No inline SVG.*unknown/i);
+    expect(out.degradedNote ?? '').not.toContain(repo);
+    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+  });
+
+  it('keeps the second local draft for a shared slot and writes only the first', async () => {
+    const topic = await stagedTopic('second');
+    const entries = [local, topic].map((e) => ({ ...e, canonical: 'ARCHITECTURE' }));
+    const out = await apply({ entries }, { selectedTopics: ['local', 'second'] });
+
+    expect(out.written).toMatchObject([{ id: 'local' }]);
+    expect(await readFile(out.written[0]!.filePath, 'utf8')).not.toContain('Keep this draft.');
+    expect.soft(out.degradedNote).toMatch(/not saved.*second.*another topic/i);
+    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+  });
+
+  it('recognises a selected local topic whose exact bytes already exist', async () => {
+    const output = { entries: [local] };
+    const values = { selectedTopics: ['local'] };
+    await apply(output, values);
+    const retry = await apply(output, values);
+    expect(retry.degradedNote).toBeUndefined();
+    expect(retry.written).toMatchObject([{ id: 'local', source: 'llm' }]);
+  });
+
+  it('saves the selected topic locally when global promotion returns null', async () => {
+    h.promote.mockResolvedValueOnce(null);
+    const out = await apply({ entries: [entry()] });
+
+    expect(h.promote).toHaveBeenCalledOnce();
+    expect(out.globalPromoted).toBe(0);
+    expect(out.written).toMatchObject([{ id: 'no-inline-svg', source: 'llm' }]);
+    expect(await readFile(out.written[0]!.filePath, 'utf8')).toContain('Reference a file instead.');
+    expect(out.degradedNote).toMatch(/global/i);
+    expect(out.degradedNote).not.toMatch(/citation scan|not saved/i);
+  });
+
+  it('reports an ordinary local topic that would be replaced by the generated index', async () => {
+    const out = await apply(
+      { entries: [{ ...local, id: 'INDEX' }] },
+      { selectedTopics: ['INDEX'] },
+    );
+    expect(out.degradedNote).toMatch(/not saved.*INDEX/i);
+    expect(out.written).toEqual([]);
+  });
+
+  it('keeps unsaved global drafts when the topic would occupy the generated index', async () => {
+    h.promote.mockResolvedValueOnce(null);
+    const bodyPath = '.haive/kb-draft/rule.md';
+    await mkdir(path.join(repo, '.haive/kb-draft'), { recursive: true });
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nUse an external SVG.\n');
+    const out = await apply(
+      {
+        entries: [
+          entry({ id: 'INDEX', category: 'general', sections: undefined, bodyPath }),
+          local,
+        ],
+      },
+      { selectedTopics: ['INDEX', 'local'] },
+    );
+
+    expect(out.degradedNote).toMatch(/not saved.*INDEX/i);
+    expect(out.written).toMatchObject([{ id: 'local' }]);
+    expect(await readFile(path.join(repo, bodyPath), 'utf8')).toContain('Use an external SVG.');
+  });
+
+  it('recognises the same failed promotion on each apply without copying or reporting a loss', async () => {
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValue(failure);
+    const output = { entries: [entry()] };
+    const first = await apply(output);
+    const second = await apply(output);
+    const third = await apply(output);
+
+    expect(first.kbFileCount).toBe(1);
+    expect.soft(second.kbFileCount).toBe(1);
+    expect.soft(third.degradedNote).not.toMatch(/not saved/i);
+    expect(third.written).toEqual([]);
+  });
+
+  it('recognises an identical id fallback on retry without claiming an existing page', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(path.join(kb, 'CODING_STANDARDS.md'), '# Keep me');
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValue(failure);
+    const output = { entries: [entry({ canonical: 'CODING_STANDARDS' })] };
+    await apply(output);
+    const retry = await apply(output);
+
+    expect(retry.degradedNote).not.toMatch(/not saved/i);
+    expect(retry.written).toEqual([]);
+    expect(retry.kbFileCount).toBe(2);
+  });
+
+  it('distinguishes an omitted body from a failed read', async () => {
+    const output = { entries: [entry({ sections: [] })] };
+    const snapshot = { ...detected };
+    await knowledgeAcquisitionStep.prepareForm!(ctx(), snapshot, output);
+    const form = knowledgeAcquisitionStep.form!(ctx(), snapshot, output)!;
+    const out = await apply(output, {}, ctx(), snapshot);
+
+    expect(out.written).toEqual([]);
+    expect(out.degradedNote).toMatch(/not saved.*no-inline-svg.*no body/i);
+    expect(out.degradedNote).not.toMatch(/read|citation/i);
+    expect(form.fields[0]).toMatchObject({
+      options: [{ label: expect.stringMatching(/no body/i) }],
+    });
+  });
+
+  it('logs staged body failure codes without the declared path or error text', async () => {
+    const context = ctx();
+    const warn = vi.spyOn(context.logger, 'warn');
+    const read = fsSafe.lstatNoFollow;
+    vi.spyOn(fsSafe, 'lstatNoFollow').mockImplementation(async (anchor, rel, opts) => {
+      if (rel.endsWith('private.md')) throw failure;
+      return read(anchor, rel, opts);
+    });
+    await apply(
+      {
+        entries: ['missing.md', 'private.md'].map((file) =>
+          entry({ sections: undefined, bodyPath: '.haive/kb-draft/' + file }),
+        ),
+      },
+      {},
+      context,
+    );
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskStepId: 'ts1', count: 2, codes: ['KB_BODY_MISSING', 'EIO'] }),
+      expect.stringMatching(/body/i),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private|missing\.md/);
+  });
+
+  it('indexes both titles on a shared page and ignores headings inside code', async () => {
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const output = {
+      entries: [
+        entry({ sections: [{ heading: 'Example', body: '~~~sh\n# Example comment\n~~~' }] }),
+        entry({ id: 'other', title: 'Avoid duplicate markup' }),
+      ],
+    };
+    await apply(output, { selectedTopics: ['no-inline-svg', 'other'] });
+    const index = await readFile(path.join(repo, '.haive-data/knowledge_base/INDEX.md'), 'utf8');
+    expect(index).toContain('No inline SVG');
+    expect(index).toContain('Avoid duplicate markup');
+    expect(index).not.toContain('Example comment');
+    expect(index.match(/drupal-mistakes\.md/g)).toHaveLength(1);
+  });
 
   it.each(['scan failure', 'deduplicated promotion'])(
     'protects a kept re-route from a later placement after a %s',

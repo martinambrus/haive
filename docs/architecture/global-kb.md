@@ -570,6 +570,21 @@ replaced as a link, never followed. If the recovery directory slot is a file or 
 cannot be safely written/synced, the step continues without deleting any local source that run;
 promotion may still add a draft. Healthy Retry replaces prior drafts without duplicates. Re-route deadlines remain coded step failures; the uncertain file stays local.
 
+A restore whose target already holds exactly the journal body counts as restored; only a
+different file there blocks the draft purge. While the journal still holds a different, unrestored
+body for a path, a ticked move of the page now at that path is skipped before any promotion, with a
+note naming the page and the way out (move or rename it, then Retry), since moving it would replace
+the only pending copy of the earlier page.
+
+Step 08 writes every move, placement and gap page exclusively (`create-exclusive`) into a slot it
+has reserved, and never replaces a page the person did not tick; a destination already holding the
+same bytes completes a half-done move. Only a ticked source keeps its original bytes against an
+agent update. A staged draft is discarded only when its content was saved somewhere. Anything else
+(an occupied or reserved destination, a second update with different content, a refused or unknown
+path, a second suggestion for one slot, a failed write) is listed as not saved, with its own
+reason, and its draft is kept. A later dispatch still empties `.haive/kb-draft`, so a kept draft
+lasts until then.
+
 A Retry (step 08 or 11) purges only the promoted drafts nobody edited. `clearTaskPromotedDrafts`
 deletes those whose `updated_at` still equals `created_at`: a person's edit bumps it (the API's
 PATCH) and the merge step `09_6_4` writes without bumping it. An edited draft is kept, so the new

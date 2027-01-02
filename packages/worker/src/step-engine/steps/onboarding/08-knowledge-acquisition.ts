@@ -1,3 +1,4 @@
+import { fencedLines } from '@haive/shared/markdown-fences';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { collapseToLine } from '@haive/shared';
 import { isListableName } from '../workflow/_impl-changes.js';
@@ -14,6 +15,7 @@ import {
   ensureDirNoFollow,
   isPathContainmentError,
   lstatNoFollow,
+  readFileNoFollow,
   readTextNoFollow,
   relUnder,
   removeNoFollow,
@@ -26,6 +28,7 @@ import { LEGACY_IMPORT_SUBDIR, migrateLegacyKnowledge } from './_kb-legacy.js';
 import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
 import { handOverKnowledgeBase } from './_kb-agent-files.js';
 import {
+  commitBytesOf,
   PERSON_EDITS,
   recordCommitBytes,
   recordKbWrites,
@@ -259,12 +262,56 @@ async function readReadmeExcerpt(repoPath: string): Promise<string | null> {
   return null;
 }
 
+const INDEX_HEADING_LIMIT = 5;
+const INDEX_TITLE_LIMIT = 200;
+
+// A local page can hold several failed promotions. Keep a single index row
+// for the path and list distinct titles, excluding metadata and examples.
+function indexTitle(text: string, headingLimit = INDEX_HEADING_LIMIT): string {
+  const lines = text.split(/\r?\n/);
+  if (lines[0]?.trim() === '---') {
+    const end = lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(line));
+    if (end > 0) lines.splice(0, end + 1);
+  }
+  const fenced = fencedLines(lines);
+  const titles = new Set<string>();
+  let inComment = false;
+  for (const [i, line] of lines.entries()) {
+    if (fenced[i]) continue;
+    // Keep the text outside comments, including words after an inline comment closes.
+    let visible = '';
+    let from = 0;
+    // A code span closes on a run of the same length. Its comment markers are literal.
+    const token = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--/g;
+    while (true) {
+      if (inComment) {
+        const end = line.indexOf('-->', token.lastIndex);
+        if (end < 0) break;
+        token.lastIndex = end + 3;
+        from = end + 3;
+        inComment = false;
+      }
+      const match = token.exec(line);
+      if (!match) break;
+      if (match[0] === '<!--') {
+        visible += line.slice(from, match.index);
+        inComment = true;
+      }
+    }
+    if (!inComment) visible += line.slice(from);
+    const title = /^#\s+(.+)$/.exec(visible)?.[1]?.replace(/\s+/g, ' ').trim();
+    if (title) titles.add(title);
+    if (titles.size >= headingLimit) break;
+  }
+  return [...titles].join(' · ');
+}
+
 /** Pre-existing knowledge-base files (e.g. copied in from a prior orchestration)
  *  that the LLM should reuse + re-place rather than regenerate. Empty when the KB
  *  dir is absent — then the step behaves exactly as a fresh from-scratch mining.
  *  Reuses listFilesMatching + readFile (already imported); deliberately
  *  self-contained so it doesn't couple to the skill/qa steps. */
-async function scanExistingKb(repoPath: string): Promise<ExistingKbFile[]> {
+async function scanExistingKb(repoPath: string, forIndex = false): Promise<ExistingKbFile[]> {
   // Anchored at the REPOSITORY with `KB_DIR` in the rel, not at `kbDir` itself: anchoring at the KB
   // directory starts the walk's containment BELOW the one component that may be a link, so a linked
   // `.haive-data/knowledge_base` would have been enumerated as though it were the repo's own.
@@ -286,8 +333,10 @@ async function scanExistingKb(repoPath: string): Promise<ExistingKbFile[]> {
     let title = rel;
     try {
       const text = await readTextNoFollow(repoPath, `${KB_DIR}/${rel}`);
-      const m = text?.match(/^#\s+(.+)$/m);
-      if (m?.[1]) title = m[1].trim();
+      if (text) {
+        const heading = forIndex ? indexTitle(text) : text.match(/^#\s+(.+)$/m)?.[1]?.trim();
+        if (heading) title = heading;
+      }
     } catch {
       /* keep the relPath as the title */
     }
@@ -305,7 +354,9 @@ async function scanExistingKb(repoPath: string): Promise<ExistingKbFile[]> {
  *  scan instead of silently missing and dropping the item. */
 function existingKbKey(reported: string): string {
   const safe = sanitizeKbRelPath(reported);
-  return safe.ok ? safe.normalized : reported;
+  // The filesystem walk collapses repeated separators. Use the same key
+  // when checking whether a merged source is reserved for a re-route.
+  return safe.ok ? path.posix.normalize(safe.normalized) : reported;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1483,6 +1534,10 @@ function isGlobalTechCategory(category?: KbCategory): boolean {
   );
 }
 
+function omittedBody(entry: KbEntry): boolean {
+  return !entry.sections?.length && !(typeof entry.bodyPath === 'string' && entry.bodyPath.length);
+}
+
 function isGlobalCandidate(topic: Pick<KbEntry, 'category' | 'scope'>): boolean {
   return topic.scope === 'global' || isGlobalTechCategory(topic.category);
 }
@@ -1662,13 +1717,14 @@ function routeKey(r: RoutedEntry): string {
 export function routeEntries(
   entries: KbEntry[],
   failedPromotions?: ReadonlySet<KbEntry>,
+  onDuplicate?: (entry: KbEntry) => void,
 ): RoutedEntry[] {
   const out: RoutedEntry[] = [];
   const seen = new Set<string>();
   const push = (r: RoutedEntry) => {
     if (!failedPromotions?.has(r.entry)) {
       const k = routeKey(r);
-      if (seen.has(k)) return;
+      if (seen.has(k)) return onDuplicate?.(r.entry);
       seen.add(k);
     }
     out.push(r);
@@ -1733,7 +1789,21 @@ export function routeEntries(
   return out;
 }
 
-export function kbIndexMarkdown(routed: RoutedEntry[], projectName: string | null): string {
+export function kbIndexMarkdown(
+  routed: RoutedEntry[],
+  projectName: string | null,
+  titleLimit = INDEX_TITLE_LIMIT,
+): string {
+  const row = (r: RoutedEntry) => {
+    // Staging matches the complete path prefix, even when the path alone exceeds the limit.
+    const title = r.entry.title;
+    return kbIndexLine(
+      r.relPath,
+      title.length <= titleLimit
+        ? title
+        : title.slice(0, titleLimit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…',
+    );
+  };
   const core = routed.filter((r) => r.bucket === 'core');
   const tech = routed.filter((r) => r.bucket === 'tech_pattern');
   const anti = routed.filter((r) => r.bucket === 'anti_pattern');
@@ -1745,32 +1815,32 @@ export function kbIndexMarkdown(routed: RoutedEntry[], projectName: string | nul
 
   if (core.length > 0) {
     lines.push('## Core Files', '');
-    for (const r of core) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of core) lines.push(row(r));
     lines.push('');
   }
   if (tech.length > 0) {
     lines.push('## Tech Patterns', '');
-    for (const r of tech) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of tech) lines.push(row(r));
     lines.push('');
   }
   if (best.length > 0) {
     lines.push('## Best Practices', '');
-    for (const r of best) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of best) lines.push(row(r));
     lines.push('');
   }
   if (anti.length > 0) {
     lines.push('## Anti-Patterns', '');
-    for (const r of anti) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of anti) lines.push(row(r));
     lines.push('');
   }
   if (quick.length > 0) {
     lines.push('## Quick References', '');
-    for (const r of quick) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of quick) lines.push(row(r));
     lines.push('');
   }
   if (topic.length > 0) {
     lines.push('## Topics', '');
-    for (const r of topic) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of topic) lines.push(row(r));
     lines.push('');
   }
   return lines.join('\n');
@@ -2044,7 +2114,9 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       } = await resolveBodies(ctx.repoPath, [entry], notBefore);
       if (entry.bodyPath) counts[entry.id] = topic?.sections.length ?? 0;
       // A malformed suggestion must not prevent review of its siblings.
-      const facets = await promotionFacets(topic ?? entry).catch(failed);
+      const facets = omittedBody(entry)
+        ? null
+        : await promotionFacets(topic ?? entry).catch(failed);
       bodyReadFailed.push(!topic && facets === 'failed');
       globalTopics.push(facets === 'failed' ? facets : !!facets);
     }
@@ -2122,8 +2194,9 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             ? `${sections} from ${srcCount} source file${srcCount === 1 ? '' : 's'}`
             : sections;
         const decision = detected.__globalTopics?.[index];
-        const note =
-          decision === 'failed'
+        const note = omittedBody(e)
+          ? ' The agent supplied no body, so Haive cannot save this topic.'
+          : decision === 'failed'
             ? " The global check could not be completed. If selected, Haive will try to save this topic to this repository's knowledge base only."
             : '';
         return {
@@ -2252,8 +2325,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const bodyFailures = [...entryBodies.failures, ...updateBodies.failures];
     if (bodyFailures.length > 0) {
       ctx.logger.warn(
-        { count: bodyFailures.length, taskStepId: ctx.taskStepId },
-        'kb: staged body files could not be read; those entries were dropped',
+        {
+          count: bodyFailures.length,
+          codes: [...new Set(bodyFailures.map((failure) => failure.code))],
+          taskStepId: ctx.taskStepId,
+        },
+        'kb: dropped entries with a missing or unreadable body',
       );
     }
     const llmAvailable = entries.length > 0 || placements.length > 0 || updates.length > 0;
@@ -2281,9 +2358,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     let citationScanFailed = false;
     let formBodyFailed = false;
     const topicLabel = (entry: KbEntry) => `${codeLine(entry.title)} (${codeLine(entry.id)})`;
-    const unreadable = entryBodies.failures
-      .filter(({ item }) => selected.has(item.id))
-      .map(({ item }) => topicLabel(item));
+    const omitted: string[] = [];
+    const unreadable: string[] = [];
+    for (const { item } of entryBodies.failures) {
+      if (!selected.has(item.id)) continue;
+      if (omittedBody(item)) omitted.push(topicLabel(item));
+      else unreadable.push(topicLabel(item));
+    }
     for (const { item } of updateBodies.failures) unreadable.push(codeLine(item.title));
     const notSaved: string[] = [];
     await ensureDirNoFollow(ctx.repoPath, KB_DIR);
@@ -2305,7 +2386,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       await clearTaskPromotedDrafts(ctx.db, ctx.taskId, ctx.logger, { signal: ctx.signal });
 
     // 1. Re-place / improve existing KB files into the canonical layout. Updates
-    //    win over placements for the same file; first writer wins per destination.
+    //    win over ordinary placements for the same file. A re-route needs its original bytes.
     const existing = await scanExistingKb(ctx.repoPath);
     const existingByPath = new Map(existing.map((f) => [f.relPath, f]));
     // Read before any write: a page holding a person's uncommitted edits stays out of the commit,
@@ -2316,8 +2397,44 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       '08',
     );
     const carries = (...pages: string[]) => pages.some((p) => edited.has(`${KB_DIR}/${p}`));
-    const takenDest = new Set<string>();
+    // A move may precede the page it would displace, or the miner may have
+    // omitted that page entirely. Reserve every source until it leaves.
+    const takenDest = new Set(existingByPath.keys());
+    const rerouteSources = new Set(
+      placements.filter(isTickedReroute).map((p) => existingKbKey(p.path)),
+    );
+    const notes: string[] = [];
     const handledSrc = new Set<string>();
+
+    const samePage = async (relPath: string, content: string) => {
+      const bytes = Buffer.from(content);
+      const prior = await readFileNoFollow(ctx.repoPath, `${KB_DIR}/${relPath}`, {
+        maxBytes: bytes.length,
+      });
+      return prior !== null && !prior.truncated && prior.data.equals(bytes);
+    };
+    // A prior apply may have stopped between writing the destination and removing the source.
+    // Resume only from a complete match, and keep that destination in place for the rest of apply.
+    const resumed = new Set<string>();
+    const writeMove = async (dest: string, content: string, personEdits: boolean) => {
+      const rel = `${KB_DIR}/${dest}`;
+      if (!takenDest.has(dest)) {
+        takenDest.add(dest);
+        try {
+          await writeNoted(ctx, rel, content, '08', 'create-exclusive', personEdits);
+          return true;
+        } catch (err) {
+          // Only the exclusive create took a new reservation. Later cleanup failures must keep it.
+          takenDest.delete(dest);
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        }
+      }
+      if (rerouteSources.has(dest) || !(await samePage(dest, content))) return false;
+      takenDest.add(dest);
+      resumed.add(dest);
+      await recordCommitBytes(ctx, rel, personEdits ? PERSON_EDITS : commitBytesOf(content), '08');
+      return true;
+    };
 
     // 1a. Updates (auto-applied): write the improved content to the canonical
     //     slot, replacing the stale file. Preserve-correct-content is enforced by
@@ -2336,37 +2453,67 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       if ((await lstatNoFollow(ctx.repoPath, `${KB_DIR}/${p}`)) === null)
         removedPaths.push(`${KB_DIR}/${p}`);
     }
+    const savedUpdates = new Map<string, { dest: string; content: string }>();
     for (const u of updates) {
       const src = existingByPath.get(existingKbKey(u.path));
       if (!src) {
         unknownPaths.push(u.path);
+        notSaved.push(
+          `Haive has not saved the update ${codeLine(u.title)} because the page path is unknown.`,
+        );
         continue;
       }
       const dest = routePlacement(u) ?? src.relPath;
       if (!sanitizeKbRelPath(dest).ok) continue;
-      if (takenDest.has(dest)) continue;
-      takenDest.add(dest);
-      handledSrc.add(src.relPath);
+      const blocked = (reason: string) => {
+        notSaved.push(
+          `Haive has not saved the update to ${codeLine(src.relPath)} because ${reason}.`,
+        );
+      };
+      // The form offered a move of the original bytes. An update must neither
+      // rewrite that source in place nor put another page into its slot.
+      if (rerouteSources.has(src.relPath) || resumed.has(src.relPath)) {
+        blocked('the page is reserved for a move');
+        continue;
+      }
+      if (mergedRemoved.includes(src.relPath)) {
+        blocked('the page was already merged into another page');
+        continue;
+      }
+      if (dest !== src.relPath && takenDest.has(dest) && rerouteSources.has(dest)) {
+        blocked(`${codeLine(dest)} is reserved for a move`);
+        continue;
+      }
       try {
         const destPath = path.join(kbDir, dest);
-        await writeNoted(
-          ctx,
-          `${KB_DIR}/${dest}`,
-          entryToMarkdown({
-            id: u.path,
-            title: u.title,
-            sections: u.sections,
-            sourceFiles: u.sourceFiles,
-          }),
-          '08',
-          'replace-atomic',
-          carries(dest, src.relPath, ...(u.mergedFrom ?? []).map(existingKbKey)),
-        );
+        const content = entryToMarkdown({
+          id: u.path,
+          title: u.title,
+          sections: u.sections,
+          sourceFiles: u.sourceFiles,
+        });
+        if (handledSrc.has(src.relPath)) {
+          const prior = savedUpdates.get(src.relPath);
+          if (prior?.dest === dest && prior.content === content)
+            notes.push(`Haive skipped a second update to ${codeLine(src.relPath)}.`);
+          else blocked('another update already targeted this page');
+          continue;
+        }
+        const personEdits = carries(dest, src.relPath, ...(u.mergedFrom ?? []).map(existingKbKey));
+        if (dest === src.relPath) {
+          await writeNoted(ctx, `${KB_DIR}/${dest}`, content, '08', 'replace-atomic', personEdits);
+        } else if (!(await writeMove(dest, content, personEdits))) {
+          blocked(`${codeLine(dest)} is already in use`);
+          continue;
+        }
+        handledSrc.add(src.relPath);
+        savedUpdates.set(src.relPath, { dest, content });
         // Recorded as soon as it is on disk: a deletion below that throws must not leave it unstaged.
         written.push({ id: src.relPath, filePath: destPath, source: 'updated' });
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
         if (dest !== src.relPath && recovery.canDeleteLocal) {
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
+          takenDest.delete(src.relPath);
           removedPaths.push(`${KB_DIR}/${src.relPath}`);
           await recordKbWrites(ctx, {
             remove: [`${KB_DIR}/${src.relPath}`],
@@ -2392,7 +2539,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             );
             continue;
           }
+          if (rerouteSources.has(safe.normalized) || handledSrc.has(safe.normalized)) continue;
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${safe.normalized}`);
+          handledSrc.add(safe.normalized);
+          takenDest.delete(safe.normalized);
           mergedRemoved.push(safe.normalized);
           await recordKbWrites(ctx, {
             remove: [`${KB_DIR}/${safe.normalized}`],
@@ -2400,17 +2550,23 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           });
         }
       } catch (err) {
-        ctx.logger.warn({ err, path: u.path, dest }, 'kb update write failed');
+        if (!handledSrc.has(src.relPath)) {
+          const { code, name } = safeErrorDetails(err);
+          blocked(`the write failed (${codeLine(String(code ?? name))})`);
+        }
+        handledSrc.add(src.relPath);
+        ctx.logger.warn(
+          { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+          'kb update write failed',
+        );
       }
     }
 
-    // An earlier placement could overwrite a later re-route before we read it.
-    // Reserve each source until its local copy has actually been removed.
-    for (const p of placements) {
-      if (!isTickedReroute(p)) continue;
-      const src = existingByPath.get(existingKbKey(p.path));
-      if (src && !handledSrc.has(src.relPath)) takenDest.add(src.relPath);
-    }
+    const placementConflict = (src: string, dest: string) => {
+      notes.push(
+        `Haive did not move ${codeLine(src)} because ${codeLine(dest)} is already in use.`,
+      );
+    };
 
     // 1b. Placements: move the (accurate) existing file verbatim to its slot, OR
     //     re-route a now-global file to the cross-repo KB and delete it locally.
@@ -2420,7 +2576,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         unknownPaths.push(p.path);
         continue;
       }
-      if (handledSrc.has(src.relPath)) continue;
+      if (handledSrc.has(src.relPath) || resumed.has(src.relPath)) continue;
       if (isTickedReroute(p)) {
         if (scanFailed) {
           citationScanFailed = true;
@@ -2461,6 +2617,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           // MOVE it to the Global KB as a draft (deduped above) and delete the local
           // copy so it never feeds RAG.
           handledSrc.add(src.relPath);
+          if (recovery.holdsEarlierVersion(src.relPath, content)) {
+            // Moving this page would replace the only pending copy of the earlier one.
+            notes.push(
+              `Haive did not move ${codeLine(src.relPath)} to the global knowledge base because it still holds an earlier version of that page that it could not put back. Move or rename the current page, then Retry.`,
+            );
+            continue;
+          }
           // Write recovery before issuing a promotion: its commit can have an unknown outcome.
           // A journal failure keeps the local source and lets the rest of apply continue.
           const journaled = await recovery.rememberReroute(src.relPath, content);
@@ -2532,30 +2695,27 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       }
       const dest = routePlacement(p) ?? src.relPath; // null → leave in place
       if (!sanitizeKbRelPath(dest).ok) continue;
-      // A ticked source reserved its own path; staying there is its own placement.
-      if (dest !== src.relPath && takenDest.has(dest)) continue;
-      takenDest.add(dest);
-      handledSrc.add(src.relPath);
-      if (dest === src.relPath) continue; // already where it belongs
+      // Staying in place uses the source's own reservation.
+      if (dest === src.relPath) {
+        handledSrc.add(src.relPath);
+        continue;
+      }
       try {
         const content = await readTextNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
         if (content === null) throw new Error('unreadable, or reached through a link');
         const destPath = path.join(kbDir, dest);
         // Written first, deleted second — the ordering the comment above this loop exists for: a
         // failed write must leave the one surviving copy of that knowledge where it is.
-        await writeNoted(
-          ctx,
-          `${KB_DIR}/${dest}`,
-          content,
-          '08',
-          'replace-atomic',
-          carries(dest, src.relPath),
-        );
+        if (!(await writeMove(dest, content, carries(dest, src.relPath)))) {
+          placementConflict(src.relPath, dest);
+          continue;
+        }
+        handledSrc.add(src.relPath);
         written.push({ id: src.relPath, filePath: destPath, source: 'existing' });
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
         if (recovery.canDeleteLocal) {
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
-          if (isTickedReroute(p)) takenDest.delete(src.relPath);
+          takenDest.delete(src.relPath);
           removedPaths.push(`${KB_DIR}/${src.relPath}`);
           await recordKbWrites(ctx, {
             remove: [`${KB_DIR}/${src.relPath}`],
@@ -2563,7 +2723,11 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           });
         }
       } catch (err) {
-        ctx.logger.warn({ err, path: p.path, dest }, 'kb placement move failed');
+        handledSrc.add(src.relPath);
+        ctx.logger.warn(
+          { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+          'kb placement move failed',
+        );
       }
     }
 
@@ -2582,7 +2746,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       // version (so jquery/fckeditor with no detectable version, and
       // tech_pattern/general entries, stay local).
       const globalChosen: { entry: KbEntry; facets: GlobalKbFacets }[] = [];
-      const localChosen: KbEntry[] = [];
+      const localChosen = new Set<KbEntry>();
       const failedPromotions = new Set<KbEntry>();
       for (const e of chosen) {
         const facets = e.globalCheckFailed ? 'failed' : await promotionFacets(e).catch(failed);
@@ -2592,10 +2756,11 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           failedPromotions.add(e);
         }
         if (facets && facets !== 'failed') globalChosen.push({ entry: e, facets });
-        else localChosen.push(e);
+        else localChosen.add(e);
       }
 
-      // Global-routed entries become DRAFT rows in the cross-repo KB and are NEVER
+      const unconfirmed = new Set<KbEntry>();
+      // Confirmed global entries become DRAFT rows in the cross-repo KB and are NEVER
       // written to the repo knowledge base, so they never feed this repo's RAG. The
       // source-files footer is stripped — a portable article must not list repo files.
       for (const { entry: e, facets } of globalChosen) {
@@ -2616,7 +2781,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           ctx.logger,
           { signal: ctx.signal },
         );
-        if (promo && !promo.deduped) {
+        if (!promo) {
+          // A disabled or unavailable store leaves no confirmed copy. Use the
+          // same local fallback and draft retention as a failed citation check.
+          failedPromotions.add(e);
+          localChosen.add(e);
+          unconfirmed.add(e);
+        } else if (!promo.deduped) {
           globalPromoted += 1;
           written.push({
             id: e.id,
@@ -2628,33 +2799,61 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
 
       // Local entries (incl. demotions): written into the canonical repo KB layout,
       // never overwriting an existing/re-placed file.
-      const routed = routeEntries(localChosen, failedPromotions);
-      const saved = new Map<RoutedEntry, string>();
+      const routed = routeEntries(
+        chosen.filter((e) => localChosen.has(e)),
+        failedPromotions,
+        (entry) => {
+          notSaved.push(
+            `Haive has not saved ${topicLabel(entry)} because another topic was selected for the same page.`,
+          );
+        },
+      );
+      // A null path means the same failed promotion was already there. It needs no
+      // fallback and this run must not claim it as a new write for the onboarding commit.
+      const saved = new Map<RoutedEntry, string | null>();
+      const unsavedTopics: string[] = [];
+      const refused = new Set<RoutedEntry>();
       const savePage = async (relPath: string, page: RoutedEntry[]) => {
+        // The generated index would replace a topic or fallback written here.
+        if (relPath === 'INDEX.md') {
+          // Failed promotions are reported together after both save attempts.
+          for (const { entry } of page) {
+            if (!failedPromotions.has(entry)) unsavedTopics.push(topicLabel(entry));
+          }
+          return;
+        }
         const checked = sanitizeKbRelPath(relPath);
         if (!checked.ok) {
+          for (const topic of page) refused.add(topic);
           ctx.logger.warn({ relPath, reason: checked.reason }, 'kb gap entry refused');
           return;
         }
         // `create-exclusive` IS the "preserve an existing file" rule — race-free, no separate probe,
         // and EEXIST covers a DANGLING link, which the `pathExists` probe read as absent and then
         // wrote through.
+        const content = [...new Set(page.map(({ entry }) => entryToMarkdown(entry)))].join('\n');
         try {
-          await writeNoted(
-            ctx,
-            `${KB_DIR}/${relPath}`,
-            [...new Set(page.map(({ entry }) => entryToMarkdown(entry)))].join('\n'),
-            '08',
-            'create-exclusive',
-          );
+          await writeNoted(ctx, `${KB_DIR}/${relPath}`, content, '08', 'create-exclusive');
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+            if (await samePage(relPath, content)) {
+              for (const topic of page)
+                saved.set(topic, failedPromotions.has(topic.entry) ? null : relPath);
+              return;
+            }
+            for (const { entry } of page) {
+              if (!failedPromotions.has(entry))
+                notSaved.push(
+                  `Haive has not saved ${topicLabel(entry)} because ${codeLine(relPath)} is already in use.`,
+                );
+            }
             ctx.logger.info({ relPath }, 'kb gap entry skipped — preserving existing file');
             return 'exists';
           }
           // One refused entry must not discard the others, the same per-item rule the loops above
           // already apply through their own catch.
           if (!isPathContainmentError(err)) throw err;
+          for (const topic of page) refused.add(topic);
           ctx.logger.warn(
             { ...safeErrorDetails(err), taskStepId: ctx.taskStepId },
             'kb gap entry refused',
@@ -2675,18 +2874,38 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         }
       }
       for (const [id, page] of Map.groupBy(fallback, (r) => r.entry.id)) {
-        // The generated index would replace a fallback written to INDEX.md.
-        if (id !== 'INDEX') await savePage(`${id}.md`, page);
+        await savePage(`${id}.md`, page);
       }
+      const missingLocal: string[] = [];
       // Report every saved topic in selection order even when several share one page.
       for (const r of routed) {
         const relPath = saved.get(r);
         if (relPath) {
           written.push({ id: r.entry.id, filePath: path.join(kbDir, relPath), source: 'llm' });
-        } else if (failedPromotions.has(r.entry)) {
-          notSaved.push(topicLabel(r.entry));
+        } else if (refused.has(r)) {
+          const title = codeLine(r.entry.title);
+          if (unconfirmed.has(r.entry)) missingLocal.push(`${title} (local path refused)`);
+          else notSaved.push(`Haive has not saved ${title} because the local path was refused.`);
+        } else if (relPath === undefined && failedPromotions.has(r.entry)) {
+          if (unconfirmed.has(r.entry)) missingLocal.push(topicLabel(r.entry));
+          else unsavedTopics.push(topicLabel(r.entry));
         }
       }
+      const total = unconfirmed.size;
+      if (total) {
+        const drafts =
+          total === 1 ? 'a global draft for 1 topic' : `global drafts for ${total} topics`;
+        const summary = `Haive could not confirm ${drafts} and saved ${total - missingLocal.length} locally`;
+        if (missingLocal.length) {
+          notSaved.push(
+            `${summary} (${missingLocal.length} not saved because Haive could not create a local page for ${missingLocal.join(', ')}).`,
+          );
+        } else notes.push(`${summary}.`);
+      }
+      if (unsavedTopics.length)
+        notSaved.push(
+          `Haive has not saved ${unsavedTopics.join(', ')} because it could not create a local page.`,
+        );
     } else {
       // No LLM gap entries: write stubs from any manual topics the user entered
       // (manual fallback, or the "additional topics" box on the reuse-confirm form).
@@ -2719,7 +2938,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     }
 
     // 3. Rebuild INDEX.md from the full on-disk KB (re-placed + preserved + new).
-    const finalFiles = await scanExistingKb(ctx.repoPath);
+    const finalFiles = await scanExistingKb(ctx.repoPath, true);
     if (finalFiles.length > 0) {
       const routedForIndex: RoutedEntry[] = finalFiles.map((f) => ({
         entry: { id: f.relPath.replace(/\.md$/, ''), title: f.title, sections: [] },
@@ -2768,8 +2987,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     // that is the one case where the files on disk are the evidence a human needs and a
     // retry re-runs the whole mining pass anyway.
     // A topic named as not saved keeps its staged body too: it is the only copy of its text.
-    if (bodyFailures.length === 0 && notSaved.length === 0)
-      await discardKbDrafts(ctx.repoPath, ctx.logger);
+    const draftsKept = bodyFailures.length > 0 || notSaved.length > 0;
+    if (!draftsKept) await discardKbDrafts(ctx.repoPath, ctx.logger);
     await recovery.finish();
 
     if (unknownPaths.length > 0) {
@@ -2785,14 +3004,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         placements: placements.length,
         llmAvailable,
         topicCount: entries.length,
-        draftsKept: bodyFailures.length > 0,
+        draftsKept,
         unknownPaths: unknownPaths.length,
         mergedRemoved: mergedRemoved.length,
         kbFileCount: finalFiles.length,
       },
       'knowledge base written',
     );
-    const notes: string[] = [];
     if (citationScanFailed) {
       notes.push('The citation scan could not be completed. Affected topics were not shared.');
     }
@@ -2801,13 +3019,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         'A staged body could not be read during form preparation. Affected topics were not shared.',
       );
     }
+    if (omitted.length) {
+      notes.push(`Haive has not saved ${omitted.join(', ')} because the agent supplied no body.`);
+    }
     if (unreadable.length) {
       notes.push(`A staged body could not be read. Haive has not saved ${unreadable.join(', ')}.`);
     }
-    if (notSaved.length)
-      notes.push(
-        `Haive has not saved ${notSaved.join(', ')} because it could not create a local page.`,
-      );
+    notes.push(...notSaved);
     return {
       written,
       topicCount: entries.length,
