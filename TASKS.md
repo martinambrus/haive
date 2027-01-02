@@ -284,9 +284,11 @@ Members (their text stays in the parent blocks): T687 item 22 (gate 3 offers the
 
 ### T1080 · Parked audit bundle: module step registration
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in review #2012 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2012 5f7ccfff7 02:29:32Z (install: libs, then worker and api) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T678 item 1 (a module's local step id is checked against the core pattern, not the namespaced one, so `_x` or `-x` registers), T678 item 2 (no length bound on a module's local step id, so one over 97 characters cannot be stored in `task_steps.step_id`).
+
+Leftovers (parked audit): a module step's `metadata.cliRoles[].id` has no length check at registration while the role columns are `varchar(32)` (`shared/src/step-engine/types.ts:30-33`, `worker/src/modules/loader.ts:189`; consequential for a module author); other step id bounds are still the literal 128 (`shared/src/modularity/execution-contract.ts`, `derived-changes.ts`; minor).
 
 ### T1078 · Parked audit bundle: onboarding reset ownership
 
