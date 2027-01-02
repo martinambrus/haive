@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Database } from '@haive/database';
+import { schema, type Database, type DbTx } from '@haive/database';
+import { drizzle } from 'drizzle-orm/pg-proxy';
+import { recordClaimReleaseIn } from '../src/task-claim-releases.js';
 import * as claims from '../src/task-claims.js';
 import { configService } from '../src/config/config.service.js';
 import { logger } from '../src/logger/index.js';
@@ -96,3 +98,49 @@ it('parking off skips the waiter query entirely', async () => {
   await claims.wakeTaskClaimWaiters({ selectDistinct } as unknown as Database, 'holder', vi.fn());
   expect(selectDistinct).not.toHaveBeenCalled();
 });
+
+it.each([true, false])(
+  'only a winning ledger insert attempts publication and propagates publication failure (won=%s)',
+  async (won) => {
+    const tenure = '2026-01-01 00:00:00.123456';
+    const writes: string[] = [];
+    const tx = drizzle(
+      async (query) => {
+        if (query.startsWith('insert into "task_claim_releases"')) {
+          writes.push('ledger');
+          return { rows: won ? [['holder']] : [] };
+        }
+        if (query.startsWith('insert into "task_claim_events"')) {
+          writes.push('publication');
+          throw new Error('injected publication failure');
+        }
+        if (query.includes('from "task_claims"') && query.includes('"pr_state"')) {
+          return {
+            rows: [
+              [
+                'holder',
+                'repo',
+                tenure,
+                ['held'],
+                [],
+                null,
+                [],
+                false,
+                false,
+                'owner',
+                'failed',
+                false,
+              ],
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+      { schema },
+    ) as unknown as DbTx;
+    const result = recordClaimReleaseIn(tx, 'holder');
+    if (won) await expect(result).rejects.toThrow();
+    else await expect(result).resolves.toBe(false);
+    expect(writes).toEqual(won ? ['ledger', 'publication'] : ['ledger']);
+  },
+);

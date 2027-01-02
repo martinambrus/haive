@@ -1,4 +1,6 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { liveClaims } from './task-claim-live.js';
+import { publishClaimFact } from './task-claim-facts.js';
+import { getTableColumns, and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { boundedLockWait, schema, type Database, type DbTx } from '@haive/database';
 import { claimParkingEnabled } from './task-claim-planning.js';
 import { claimsEnabled, CLAIM_WRITE_LIMITS, taskClaimsLockKey } from './task-claims.js';
@@ -150,9 +152,8 @@ export async function lockClaimRepository(tx: DbTx, repositoryId: string): Promi
 export async function recordClaimReleaseIn(tx: DbTx, taskId: string): Promise<boolean> {
   const [holder] = await tx
     .select({
-      taskId: schema.taskClaims.taskId,
-      repositoryId: schema.taskClaims.repositoryId,
-      claimedAt: schema.taskClaims.claimedAt,
+      ...getTableColumns(schema.taskClaims),
+      userId: schema.tasks.userId,
       status: schema.tasks.status,
       // Legacy poll observations are durable task columns too. Compare at PostgreSQL precision.
       legacyPrMerged: sql<boolean>`${schema.tasks.prState} = 'merged' and ${schema.tasks.prMergedAt} >= ${schema.taskClaims.claimedAt}`,
@@ -216,10 +217,29 @@ export async function recordClaimReleaseIn(tx: DbTx, taskId: string): Promise<bo
         .returning({ holder: schema.taskClaimReleases.holderTaskId }),
     CLAIM_WRITE_LIMITS.lateLockMs,
   );
-  return inserted.length > 0;
+  if (!inserted.length) return false;
+  await boundedLockWait(
+    tx,
+    async () => {
+      const repo = await tx.query.repositories.findFirst({
+        where: eq(schema.repositories.id, holder.repositoryId),
+        columns: { claimHotspots: true },
+      });
+      await publishClaimFact(
+        tx,
+        holder.repositoryId,
+        holder,
+        await liveClaims(tx, holder.repositoryId),
+        repo?.claimHotspots ?? [],
+        release.outcome,
+      );
+    },
+    CLAIM_WRITE_LIMITS.lateLockMs,
+  );
+  return true;
 }
 
-/** Own short transaction AFTER terminal commit. No terminal task/step row is ever locked here.
+/** Own short transaction AFTER terminal commit. Only the history FK takes KEY SHARE on the ended task.
  * Hook, reconciliation and revival serialize on the same repository key. */
 export async function recordTaskClaimRelease(db: Database, taskId: string): Promise<boolean> {
   if (!(await claimsEnabled())) return false;

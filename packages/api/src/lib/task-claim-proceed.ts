@@ -7,6 +7,7 @@ import {
   type Database,
 } from '@haive/database';
 import {
+  publishClaimProceed,
   claimParkEnvelopeSchema,
   claimParkSourceMatches,
   foldClaimParkWait,
@@ -139,7 +140,7 @@ export async function proceedClaimPark(
       .set({ state: 'proceeded', proceededBy: userId, proceededAt: sql`clock_timestamp()` })
       .where(eq(schema.taskClaimParks.id, parkId))
       .returning({ proceededAt: schema.taskClaimParks.proceededAt });
-    await boundedLockWait(
+    const edges = await boundedLockWait(
       tx,
       () =>
         tx
@@ -159,7 +160,13 @@ export async function proceedClaimPark(
                 ),
               ),
             ),
-          ),
+          )
+          .returning({
+            holderTaskId: schema.taskClaimDependencies.holderTaskId,
+            holderClaimedAt: schema.taskClaimDependencies.holderClaimedAt,
+            repositoryId: schema.taskClaimDependencies.repositoryId,
+            overlapFiles: schema.taskClaimDependencies.overlapFiles,
+          }),
       LATE_LOCK_WAIT_MS,
     );
     await foldClaimParkWait(tx, step.id);
@@ -194,6 +201,15 @@ export async function proceedClaimPark(
       eventType: 'task.claim_proceeded',
       payload: { parkId },
     });
+    const repositoryId = task.repositoryId;
+    // An existing park must still settle during a config outage. The history read gates visibility.
+    if (repositoryId) {
+      await boundedLockWait(
+        tx,
+        () => publishClaimProceed(tx, repositoryId, task.id, task.userId, park.id, edges),
+        LATE_LOCK_WAIT_MS,
+      );
+    }
     return {
       result: { ...result, proceededAt: changed!.proceededAt },
       advance: {

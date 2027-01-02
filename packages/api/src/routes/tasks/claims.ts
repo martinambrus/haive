@@ -4,6 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { readTaskClaims, readTaskClaimPark } from '@haive/shared/task-claims';
 import { z } from 'zod';
+import { readClaimHistory } from '../../lib/task-claim-history.js';
 import { proceedClaimPark } from '../../lib/task-claim-proceed.js';
 import { addBestEffort } from '../../lib/queue-bounded.js';
 import { getTaskQueue } from '../../queues.js';
@@ -14,21 +15,39 @@ import type { AppEnv } from '../../context.js';
 
 export const taskClaimRoutes = new Hono<AppEnv>();
 taskClaimRoutes.use('*', requireAuth);
-taskClaimRoutes.get('/:id/claims', async (c) => {
-  c.header('Cache-Control', 'no-store');
-  const id = z.string().uuid().safeParse(c.req.param('id'));
-  if (!id.success) return c.json({ error: 'Task not found' }, 404);
-  const db = getDb();
-  const task = await db.query.tasks.findFirst({
-    where: and(eq(schema.tasks.id, id.data), eq(schema.tasks.userId, c.get('userId'))),
+function ownedClaimTask(id: string, userId: string) {
+  const taskId = z.string().uuid().safeParse(id);
+  if (!taskId.success) return null;
+  return getDb().query.tasks.findFirst({
+    where: and(eq(schema.tasks.id, taskId.data), eq(schema.tasks.userId, userId)),
     columns: { id: true },
   });
+}
+
+taskClaimRoutes.get('/:id/claims', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const task = await ownedClaimTask(c.req.param('id'), c.get('userId'));
   if (!task) return c.json({ error: 'Task not found' }, 404);
+  const db = getDb();
   const [claims, park] = await Promise.all([
     readTaskClaims(db, task.id, c.get('userId')),
     readTaskClaimPark(db, task.id, c.get('userId')),
   ]);
   return c.json({ claims, park });
+});
+
+taskClaimRoutes.get('/:id/claims/events', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const userId = c.get('userId');
+  const task = await ownedClaimTask(c.req.param('id'), userId);
+  if (!task) return c.json({ error: 'Task not found' }, 404);
+  const cursor = z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional()
+    .safeParse(c.req.query('cursor'));
+  if (!cursor.success) return c.json({ error: 'Invalid history cursor' }, 400);
+  return c.json(await readClaimHistory(getDb(), task.id, userId, cursor.data));
 });
 
 taskClaimRoutes.post('/:id/claims/proceed', async (c) => {

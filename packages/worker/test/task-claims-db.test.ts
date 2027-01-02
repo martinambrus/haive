@@ -67,7 +67,7 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
     });
     return id;
   }
-  it.each(['claim', 'event', 'bounded planning'])(
+  it.each(['claim', 'event', 'fact', 'bounded planning'])(
     'persists 06b exactly once when the %s write fails with 55P03',
     async (failure) => {
       const id = await task(),
@@ -93,7 +93,9 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
           ? 'task_claims'
           : failure === 'event'
             ? 'task_events'
-            : 'task_dag_plans';
+            : failure === 'fact'
+              ? 'task_claim_events'
+              : 'task_dag_plans';
       await db.execute(
         // The observation's late-write bound also applies inside the planning callback.
         // Its fallback has no observation timeout and must be able to commit the plan.
@@ -142,6 +144,11 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
         expect(
           await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)),
         ).toHaveLength(0);
+        expect(
+          await db.query.taskClaimEvents.findMany({
+            where: eq(schema.taskClaimEvents.sourceTaskId, id),
+          }),
+        ).toEqual([]);
         expect(ctx.logger.warn).toHaveBeenCalled();
       } finally {
         await db.execute(sql.raw(`drop trigger refuse_claim_test on ${table}`));
@@ -276,6 +283,13 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
       .from(schema.taskClaims)
       .where(eq(schema.taskClaims.taskId, id));
     expect(after!.claimedAt).toBe(before!.claimedAt);
+    expect(
+      await db.query.taskClaimEvents.findMany({
+        where: eq(schema.taskClaimEvents.sourceTaskId, id),
+      }),
+    ).toMatchObject([
+      { kind: 'made', sourceClaimedAt: before!.claimedAt, data: { paths: ['src/a.ts'] } },
+    ]);
     // A Retry reset refuses a stale observation, preserving the existing claim.
     await db
       .update(schema.taskSteps)

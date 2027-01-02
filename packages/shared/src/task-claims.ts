@@ -1,3 +1,6 @@
+import { liveClaims } from './task-claim-live.js';
+import { claimChange, publishClaimFact } from './task-claim-facts.js';
+export { publishClaimProceed } from './task-claim-facts.js';
 export { projectTaskClaimEvent, type TaskClaimEventView } from './task-claim-events.js';
 export {
   claimParkEnvelopeSchema,
@@ -43,7 +46,7 @@ export {
   ClaimRevivalRaced,
 } from './task-claim-revival.js';
 import { createHash } from 'node:crypto';
-import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import {
   boundedLockWait,
   canonicalUuid,
@@ -88,47 +91,6 @@ export function taskClaimsLockKey(repositoryId: string): string {
   return `task-claims:${canonicalUuid(repositoryId)}`;
 }
 
-async function liveClaims(
-  db: Database | DbTx,
-  repositoryId: string,
-  maxFiles = MAX_TASK_CLAIM_FILES,
-) {
-  const rows = await db
-    .select({
-      taskId: schema.taskClaims.taskId,
-      userId: schema.tasks.userId,
-      title: schema.tasks.title,
-      expectedFiles: schema.taskClaims.expectedFiles,
-      actualFiles: schema.taskClaims.actualFiles,
-      expectedFilesTruncated: schema.taskClaims.expectedFilesTruncated,
-      actualFilesTruncated: schema.taskClaims.actualFilesTruncated,
-      componentIds: schema.taskClaims.componentIds,
-    })
-    .from(schema.taskClaims)
-    .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskClaims.taskId))
-    .where(
-      and(
-        eq(schema.taskClaims.repositoryId, repositoryId),
-        eq(schema.tasks.repositoryId, repositoryId),
-        eq(schema.tasks.type, 'workflow'),
-        notInArray(schema.tasks.status, [...TASK_CLAIM_TERMINAL_STATUSES]),
-      ),
-    )
-    .orderBy(asc(schema.taskClaims.claimedAt));
-  // Bound legacy rows too, before either overlap evaluation or API projection.
-  return rows.map((row) => {
-    const expected = boundClaimPaths(row.expectedFiles, maxFiles);
-    const actual = boundClaimPaths(row.actualFiles, maxFiles);
-    return {
-      ...row,
-      expectedFiles: expected.files,
-      actualFiles: actual.files,
-      expectedFilesTruncated: row.expectedFilesTruncated || expected.truncated,
-      actualFilesTruncated: row.actualFilesTruncated || actual.truncated,
-    };
-  });
-}
-
 /** A stable event key, so a replay or a recurring identical set adds no row. */
 function claimEventId(eventType: string, taskId: string, otherTaskId: string, files: string[]) {
   const hex = createHash('sha256')
@@ -143,12 +105,21 @@ async function recordOverlaps(
   taskId: string,
   hotspots: string[],
   maxFiles: number,
+  previous: typeof schema.taskClaims.$inferSelect | undefined,
 ) {
   const claims = await liveClaims(tx, repositoryId, maxFiles);
   const mutatedId = canonicalUuid(taskId);
   const index = claims.findIndex((claim) => claim.taskId === mutatedId);
   const mutated = claims[index];
   if (!mutated) return;
+  await publishClaimFact(
+    tx,
+    repositoryId,
+    mutated,
+    claims,
+    hotspots,
+    claimChange(previous, mutated),
+  );
   // Observe this mutation against its peers, preserving the claimed_at direction:
   // the later expected files meet the earlier expected + actual files.
   // A hotspot edit or revived claim is observed only when one member of a pair is next written.
@@ -260,10 +231,7 @@ export async function admitAdjustedClaimUnits(
   const leaf = <T>(take: () => Promise<T>) => boundedLockWait(tx, take, LATE_LOCK_WAIT_MS);
   const [claim] = await leaf(() =>
     tx
-      .select({
-        expectedFiles: schema.taskClaims.expectedFiles,
-        truncated: schema.taskClaims.expectedFilesTruncated,
-      })
+      .select()
       .from(schema.taskClaims)
       .where(eq(schema.taskClaims.taskId, taskId))
       .for('no key update'),
@@ -287,7 +255,7 @@ export async function admitAdjustedClaimUnits(
       .set({
         expectedFiles: boundClaimPaths([...held.files, ...added.slice(0, room)]).files,
         expectedFilesTruncated:
-          claim.truncated || held.truncated || paths.truncated || added.length > room,
+          claim.expectedFilesTruncated || held.truncated || paths.truncated || added.length > room,
       })
       .where(eq(schema.taskClaims.taskId, taskId)),
   );
@@ -301,7 +269,7 @@ export async function admitAdjustedClaimUnits(
         hotspots,
       ),
     );
-  await leaf(() => recordOverlaps(tx, repositoryId, taskId, hotspots, MAX_TASK_CLAIM_FILES));
+  await leaf(() => recordOverlaps(tx, repositoryId, taskId, hotspots, MAX_TASK_CLAIM_FILES, claim));
 }
 
 type ClaimInput = {
@@ -318,7 +286,11 @@ type Guard = (tx: DbTx) => Promise<void>;
 async function mutateClaim(
   db: Database,
   taskId: string,
-  write: (tx: DbTx, repositoryId: string) => Promise<void>,
+  write: (
+    tx: DbTx,
+    repositoryId: string,
+    previous: typeof schema.taskClaims.$inferSelect | undefined,
+  ) => Promise<void>,
   beforeWrite: Guard | undefined,
   limits: ClaimWriteLimits,
   afterWrite?: (tx: DbTx, repositoryId: string, hotspots: string[]) => Promise<void>,
@@ -346,13 +318,17 @@ async function mutateClaim(
       columns: { id: true },
     });
     if (!current) return;
-    await boundedLockWait(tx, () => write(tx, repositoryId), limits.lateLockMs);
+    // The repository key serializes all tenure and file writes, including revival.
+    const previous = await tx.query.taskClaims.findFirst({
+      where: eq(schema.taskClaims.taskId, taskId),
+    });
+    await boundedLockWait(tx, () => write(tx, repositoryId, previous), limits.lateLockMs);
     if (afterWrite)
       await boundedLockWait(tx, () => afterWrite(tx, repositoryId, hotspots), limits.lateLockMs);
     // Foreign task event FKs must not wait indefinitely behind a concurrent task deletion.
     await boundedLockWait(
       tx,
-      () => recordOverlaps(tx, repositoryId, taskId, hotspots, limits.maxFiles),
+      () => recordOverlaps(tx, repositoryId, taskId, hotspots, limits.maxFiles, previous),
       limits.lateLockMs,
     );
   });
@@ -426,11 +402,7 @@ export async function refreshTaskClaim(
   await mutateClaim(
     db,
     taskId,
-    async (tx, repositoryId) => {
-      const [previous] = await tx
-        .select({ actualFiles: schema.taskClaims.actualFiles })
-        .from(schema.taskClaims)
-        .where(eq(schema.taskClaims.taskId, taskId));
+    async (tx, repositoryId, previous) => {
       const before = new Set(boundClaimPaths(previous?.actualFiles ?? [], maxFiles).files);
       added = actual.files.filter((file) => !before.has(file));
       await tx

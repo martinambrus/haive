@@ -995,6 +995,11 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
       expect(claimed.expectedFiles).toHaveLength(200);
       expect(claimed.expectedFiles).toEqual(expect.arrayContaining(held));
       expect(claimed.expectedFilesTruncated).toBe(true);
+      expect(
+        await db.query.taskClaimEvents.findMany({
+          where: eq(schema.taskClaimEvents.sourceTaskId, ctx.taskId),
+        }),
+      ).toMatchObject([{ kind: 'grown', data: { paths: ['a1.ts'], matchesIncomplete: true } }]);
     });
     it('K5 a busy claims key retries with nothing written, then applies', async () => {
       await claimBeside('2026-12-20 11:15:00.000000');

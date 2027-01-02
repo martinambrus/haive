@@ -1,7 +1,13 @@
 import { createFakeDb } from '@haive/database/testing';
 import { schema, type Database } from '@haive/database';
+import { claimsEnabled, publishClaimProceed } from '@haive/shared/task-claims';
 import { proceedClaimPark } from '../src/lib/task-claim-proceed.js';
 import { describe, expect, it, vi } from 'vitest';
+vi.mock('@haive/shared/task-claims', async (original) => ({
+  ...(await original<typeof import('@haive/shared/task-claims')>()),
+  claimsEnabled: vi.fn(async () => true),
+  publishClaimProceed: vi.fn(),
+}));
 vi.mock('@haive/shared', async (original) => ({
   ...(await original<typeof import('@haive/shared')>()),
   configService: { get: async () => null, getBoolean: async () => true },
@@ -32,13 +38,20 @@ describe('Proceed anyway admission', () => {
     expect((await post('http://localhost:3000')).status).toBe(401);
     expect((await post()).status).toBe(401);
   });
+  it('authenticates claim history before accessing the database', async () => {
+    expect(
+      app.routes.some((r) => r.method === 'GET' && r.path === '/tasks/:id/claims/events'),
+    ).toBe(true);
+    expect((await app.request(path.replace('/proceed', '/events'))).status).toBe(401);
+  });
   it('rejects foreign pages before reading state', async () => {
     for (const origin of ['http://localhost:5173', 'null'])
       expect((await post(origin)).status).toBe(403);
   });
 });
 
-it('refuses Proceed without guessing why file recovery is pending', async () => {
+function waitingPark(recovering: boolean) {
+  const repositoryId = crypto.randomUUID();
   const taskId = crypto.randomUUID(),
     userId = crypto.randomUUID(),
     parkId = crypto.randomUUID();
@@ -50,9 +63,12 @@ it('refuses Proceed without guessing why file recovery is pending', async () => 
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
     taskClaimParks: schema.taskClaimParks,
+    taskClaimDependencies: schema.taskClaimDependencies,
+    taskEvents: schema.taskEvents,
   });
   fake.insert(schema.tasks, {
     id: taskId,
+    repositoryId,
     userId,
     type: 'workflow',
     status: 'running',
@@ -96,21 +112,52 @@ it('refuses Proceed without guessing why file recovery is pending', async () => 
       phase: 'parked',
       source: { plannerStepId, plannerGeneration: 0, stepGeneration: 0 },
       units: [{ kind: 'single', key: 'spec', description: 'waiter', estimatedFiles: ['file'] }],
-      landingMove: { base: 'main', before: 'a'.repeat(40), tip: 'b'.repeat(40) },
+      landingMove: recovering
+        ? { base: 'main', before: 'a'.repeat(40), tip: 'b'.repeat(40) }
+        : undefined,
     },
   });
   // The fake does not project the timestamp comparison.
+  let parkTransaction: unknown;
   const transaction = fake.db.transaction;
   fake.db.transaction = (work) =>
     transaction((tx) => {
+      parkTransaction = tx;
       const select = tx.select;
       tx.select = (fields) =>
         select(fields?.matches ? { matches: schema.taskSteps.claimWaitId } : fields);
       return work(tx);
     });
-  await expect(
-    proceedClaimPark(fake.db as unknown as Database, taskId, userId, parkId),
-  ).rejects.toMatchObject({
+  return {
+    proceed: () => proceedClaimPark(fake.db as unknown as Database, taskId, userId, parkId),
+    taskId,
+    userId,
+    parkId,
+    repositoryId,
+    transaction: () => parkTransaction,
+  };
+}
+
+it('publishes in the Proceed transaction without reading the claims setting during an outage', async () => {
+  const { proceed, taskId, userId, parkId, repositoryId, transaction } = waitingPark(false);
+  vi.mocked(claimsEnabled).mockRejectedValue(new Error('config unavailable'));
+  await expect(proceed()).resolves.toMatchObject({
+    result: { parkId, state: 'proceeded' },
+    advance: { taskId },
+  });
+  expect(claimsEnabled).not.toHaveBeenCalled();
+  expect(publishClaimProceed).toHaveBeenCalledExactlyOnceWith(
+    transaction(),
+    repositoryId,
+    taskId,
+    userId,
+    parkId,
+    [],
+  );
+});
+
+it('refuses Proceed without guessing why file recovery is pending', async () => {
+  await expect(waitingPark(true).proceed()).rejects.toMatchObject({
     status: 409,
     code: 'claim_park_recovering',
     message: 'Wait for file recovery to finish before proceeding.',
