@@ -455,10 +455,17 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
               ? 'When you are done, finish to tear down the environment.'
               : 'When you are done, finish to tear down the environment. Optionally commit your session edits back to this task’s branch first.',
           ];
+    const fields: FormSchema['fields'] = [];
     if (detected.landedCommit) {
+      // Auto-continue submits an empty form, which would tear down the session without Finish.
+      fields.push({
+        type: 'note',
+        id: 'landedCommit',
+        label: 'Session commit',
+        body: `Your reviewed session edits were already committed as ${detected.landedCommit.commit}.`,
+      });
       lines.push(
         '',
-        `Your reviewed session edits were already committed as ${detected.landedCommit.commit}.`,
         detected.baseBranch
           ? 'Finishing discards any remaining uncommitted edits in the task worktree.'
           : 'Finishing leaves any remaining edits uncommitted.',
@@ -469,24 +476,23 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         'Only the edits shown below are committed. If they change, review the refreshed preview and finish again.',
       );
     }
-    const fields: FormSchema['fields'] =
-      !detected.landedCommit && (!detected.hasGit || detected.commitPreview)
-        ? [
-            {
-              type: 'checkbox',
-              id: 'commit',
-              label: 'Commit my session edits before finishing',
-              default: false,
-            },
-            {
-              type: 'textarea',
-              id: 'commitMessage',
-              label: 'Commit message',
-              rows: 3,
-              default: 'chore: run-app session edits',
-            },
-          ]
-        : [];
+    if (!detected.landedCommit && (!detected.hasGit || detected.commitPreview)) {
+      fields.push(
+        {
+          type: 'checkbox',
+          id: 'commit',
+          label: 'Commit my session edits before finishing',
+          default: false,
+        },
+        {
+          type: 'textarea',
+          id: 'commitMessage',
+          label: 'Commit message',
+          rows: 3,
+          default: 'chore: run-app session edits',
+        },
+      );
+    }
     if (detected.hasGit && !detected.commitPreview && !detected.landedCommit) {
       fields.push({
         type: 'note',

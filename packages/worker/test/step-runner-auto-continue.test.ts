@@ -1027,6 +1027,28 @@ describe('advanceStep auto-continue', () => {
     expect(state.taskStepRow.formValues).toEqual({});
   });
 
+  it('auto mode parks a recovered app session without an origin until Finish', async () => {
+    const state = freshState();
+    state.taskRow = { id: 'task-1', autoContinue: true, preAnswers: null };
+    state.taskStepRow.stepId = runAppReadyStep.metadata.id;
+    const commit = 'a'.repeat(40);
+    const ref = 'refs/heads/main';
+    const detect = vi.fn().mockResolvedValue({
+      mode: 'host',
+      hasGit: true,
+      hasOrigin: false,
+      landedCommit: { commit, ref, head: 'parent', tree: 'tree', paths: ['a.txt'] },
+      commitPreview: { head: commit, ref, tree: 'tree', paths: [] },
+    });
+    const apply = vi.fn().mockResolvedValue({ finished: true, committed: true, commitSha: commit });
+    const result = await run(state, { ...runAppReadyStep, detect, apply } as StepDefinition);
+    expect(result.status).toBe('waiting_form');
+    expect(apply).not.toHaveBeenCalled();
+    expect(state.taskStepRow.formSchema).toMatchObject({
+      fields: [{ type: 'note', body: expect.stringContaining(`already committed as ${commit}`) }],
+    });
+  });
+
   it('missing task row behaves like auto mode (legacy fixtures)', async () => {
     const state = freshState();
     state.taskRow = null;

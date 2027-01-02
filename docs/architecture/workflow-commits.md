@@ -256,7 +256,8 @@ Step Retry, task Retry and worker recovery can clear the preview and answers. Be
 another preview, detect checks the event for this step against the checked-out ref and HEAD.
 HEAD must be the exact commit with the recorded parent and tree, or the exact projection
 put-back recorded directly above it. A match refreshes the index and shows the original
-commit SHA on the form without another Commit option. Finish rechecks the match and records
+commit SHA in a note field without another Commit option. The note keeps the form parked under
+auto-continue even when there is no origin and therefore no Push field. Finish rechecks the match and records
 `committed: true` with that SHA. Selecting Push again resumes any unfinished put-back before
 pushing. A push failure remains a best-effort note. With the original form still present,
 apply also recognises a landed preview by parent and tree and rechecks the reviewed bytes.

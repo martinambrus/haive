@@ -74,7 +74,9 @@ it('Retry repairs the reviewed index entries after a failed refresh without reco
   const { form, result } = await retry(ctx);
   expect(await git(repo, ['show', ':a.txt'])).toBe('reviewed\n');
   expect(result).toMatchObject({ committed: true, commitSha: sha });
-  expect(form.description).toContain(sha);
+  expect(form.fields).toContainEqual(
+    expect.objectContaining({ type: 'note', body: expect.stringContaining(sha) }),
+  );
   expect(form.fields.map((field) => field.id)).not.toContain('commit');
   expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(sha);
   expect(await git(repo, ['diff', '--cached', '--name-only'])).toBe('later.txt\n');
@@ -173,7 +175,7 @@ it.each(['branch', 'tip', 'commit with the same parent and tree'] as const)(
     const index = await git(repo, ['ls-files', '-s']);
     const { form, result } = await retry(ctx);
     expect(result).toMatchObject({ committed: false, commitSha: null });
-    expect(form.description).not.toContain(sha);
+    expect(JSON.stringify(form)).not.toContain(sha);
     expect(await git(repo, ['ls-files', '-s'])).toBe(index);
   },
 );
