@@ -197,7 +197,7 @@ Members (their text stays in the parent blocks): T660 item 2 (the 06a migration 
 
 ### T1086 · Parked audit bundle: undo checkout ownership
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:50Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:50Z · in review #2021 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T637 item 1 (a settled Undo retry finds the checkout to hand back only from the report's directory, so a repository root moved by the first run keeps root-owned files).
 
