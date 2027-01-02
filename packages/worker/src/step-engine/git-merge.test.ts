@@ -9,6 +9,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readlink,
   rename,
   rm,
   symlink,
@@ -639,6 +640,31 @@ describe('fixer leftovers (real git)', () => {
       expect(out?.unchecked).toBeUndefined();
       expect(out?.left).toEqual([expect.objectContaining({ reason: 'its name is not UTF-8' })]);
       expect(await readFile(odd, 'utf8')).toBe('odd\n');
+    } finally {
+      await rm(dir, REMOVE);
+    }
+  });
+
+  it('restores a tracked symlink replaced by a regular file without metadata leftovers', async () => {
+    const dir = await setupConflict();
+    try {
+      const link = path.join(dir, 'link');
+      await symlink('base.txt', link);
+      await git(dir, ['add', 'link']);
+      await git(dir, ['commit', '-m', 'track link']);
+      expect(await gitCode(dir, ['merge', '--no-ff', '--no-edit', 'feature/x'])).toBe(1);
+      const baseline = await captureFixBaseline(dir, noSecrets);
+      await rm(link);
+      await writeFile(link, 'fixer edit');
+      const out = await relocateFixerChanges(
+        dir,
+        baseline,
+        { taskId: 't1', runId: 'inv1' },
+        noSecrets,
+      );
+      expect(await readlink(link)).toBe('base.txt');
+      expect(out?.moved).toEqual(['link']);
+      expect(out?.left).toEqual([]);
     } finally {
       await rm(dir, REMOVE);
     }

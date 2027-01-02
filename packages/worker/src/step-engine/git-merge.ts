@@ -966,7 +966,8 @@ async function occupiedDirectories(
 
 /** git writes what it puts back as this process, where the sandbox user owned what stood there: the
  *  restored files, and the directories git created for them, go back to the tree's owner. A
- *  directory that already stood keeps its own. */
+ *  directory that already stood keeps its own. As in handBackWritten, a restored link stays
+ *  as Git wrote it. The regular file it replaced may have left a saved mode for that path. */
 async function giveBack(
   anchor: string,
   prefix: string,
@@ -976,7 +977,9 @@ async function giveBack(
 ): Promise<void> {
   for (const e of entries) {
     try {
-      await chownNoFollow(anchor, `${prefix}${e}`, owner);
+      const rel = `${prefix}${e}`;
+      if ((await lstatNoFollow(anchor, rel))?.kind === 'symlink') continue;
+      await chownNoFollow(anchor, rel, owner);
     } catch {
       left.push({ path: e, reason: 'owner not restored' });
     }
@@ -1281,7 +1284,9 @@ export async function relocateFixerChanges(
         const was = replacedModes.get(p);
         if (was === undefined) continue;
         try {
-          await chmodNoFollow(root, `${prefix}${p}`, (now) => putBackMode(was, now));
+          const rel = `${prefix}${p}`;
+          if ((await lstatNoFollow(root, rel))?.kind === 'symlink') continue;
+          await chmodNoFollow(root, rel, (now) => putBackMode(was, now));
         } catch {
           left.push({ path: p, reason: 'mode not restored' });
         }
