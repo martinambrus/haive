@@ -3829,7 +3829,12 @@ describe('12 merge fix-agent dispatch', () => {
           crossBranch ? '".haive/worktrees/main--base/docs/nested"' : '"docs/nested"',
         );
         expect(message).toContain(kind === 'flattened' ? 'history' : 'not registered');
-        expect(message).toMatch(/repository terminal.*remove.*\.git.*register.*submodule.*Retry/);
+        expect(message).toMatch(
+          kind === 'flattened'
+            ? /repository terminal.*leave these directories out.*remove their nested \.git.*history.*cannot be undone.*Retry/
+            : /repository terminal.*register each repository as a submodule.*commit the \.gitmodules.*remove its nested \.git.*history.*cannot be undone.*Retry/,
+        );
+        if (kind === 'flattened') expect(message).not.toContain('submodule');
         expect(message).not.toContain('git submodule add');
         expect(message).not.toContain(parent);
         expect(h.invocationInserts).toHaveLength(1);

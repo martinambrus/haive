@@ -1517,6 +1517,9 @@ export class NestedRepositoryRefusal extends Error {
   constructor(
     readonly paths: string[],
     readonly reason: string,
+    /** `flattened`: a `.git` inside a tracked directory; `unregistered`: a gitlink with no
+     *  submodule entry. They are cleared differently, so the recovery advice differs. */
+    readonly kind: 'flattened' | 'unregistered',
   ) {
     super(reason + ' ' + paths.map((p) => code(JSON.stringify(p))).join(', '));
     this.name = 'NestedRepositoryRefusal';
@@ -1610,6 +1613,9 @@ export async function completeMergeHostSide(
       throw new ToolOutputError(`git status failed in ${worktreePath}: ${gitDetail(status)}`);
     const refuse = (refusal: NestedRepositoryRefusal): false => {
       if (onNestedRepository === 'throw') throw refusal;
+      // DAG merge keeps the reason only in memory; this line is what records why the attempt
+      // was rejected before the next fixer is sent.
+      logger.warn({ worktreePath }, refusal.message);
       if (onNestedRepository) onNestedRepository.message = refusal.message;
       return false;
     };
@@ -1622,6 +1628,7 @@ export async function completeMergeHostSide(
         new NestedRepositoryRefusal(
           err.paths,
           'Staging these nested repositories as files could discard their history.',
+          'flattened',
         ),
       );
     }
@@ -1630,6 +1637,7 @@ export async function completeMergeHostSide(
         new NestedRepositoryRefusal(
           orphans,
           'These nested repositories are not registered as submodules.',
+          'unregistered',
         ),
       );
     }

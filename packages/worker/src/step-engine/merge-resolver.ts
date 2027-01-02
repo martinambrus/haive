@@ -2558,6 +2558,7 @@ async function resolveMergePhaseInMove(
         }
         const completing = state;
         let refusal: string | undefined;
+        let refusalKind: 'flattened' | 'unregistered' | undefined;
         const committed =
           usable &&
           (await section(completing.mergeDir, async (tx) => {
@@ -2570,6 +2571,7 @@ async function resolveMergePhaseInMove(
             ).catch((err: unknown) => {
               if (!(err instanceof NestedRepositoryRefusal)) throw err;
               const dir = relUnder(ctx.repoPath, completing.mergeDir);
+              refusalKind = err.kind;
               refusal = [
                 err.reason,
                 'Paths relative to the repository checkout',
@@ -2597,7 +2599,9 @@ async function resolveMergePhaseInMove(
           await settleGivenUp(db, current, params, state);
           const message = [
             `The merge was aborted. ${refusal}`,
-            'In the repository terminal, remove the nested .git or register the repository as a submodule, then select Retry to start a new merge.',
+            refusalKind === 'flattened'
+              ? "In the repository terminal, either leave these directories out of the merge or remove their nested .git (this deletes that repository's own history and cannot be undone), then select Retry to start a new merge."
+              : "In the repository terminal, register each repository as a submodule and commit the .gitmodules entry, or remove its nested .git (this deletes that repository's own history and cannot be undone), then select Retry to start a new merge.",
           ].join('\n');
           return haltFailed(db, current, params, state, message, 'nested repository');
         }
