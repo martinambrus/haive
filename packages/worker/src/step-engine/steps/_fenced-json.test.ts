@@ -8,6 +8,17 @@ import {
 } from './_fenced-json.js';
 
 describe('parseJsonLoose', () => {
+  it('anchors truncated JSON repair on the scanned opener after an inline example', () => {
+    expect(parseJsonLoose('Example {"example":true}\n~~~JSON\n{"files":["a.ts"')).toEqual({
+      files: ['a.ts'],
+    });
+  });
+
+  it('uses the entire unlabeled fence when prose brackets defeat the balanced scan', () => {
+    const text = 'See [details]\n~~~~\n{"note":"contains ``` here"}\n~~~~\nDone.';
+    expect(parseJsonLoose(text)).toEqual({ note: 'contains ``` here' });
+  });
+
   it('parses a clean ```json fenced block', () => {
     expect(parseJsonLoose('```json\n{"a": 1, "b": [2, 3]}\n```')).toEqual({ a: 1, b: [2, 3] });
   });
