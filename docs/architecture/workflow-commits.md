@@ -544,18 +544,31 @@ events and stops the sweep. The ordinary PR workflow and its claim observations 
 The existing PR poll writes `outcome.merged` or `outcome.closed_unmerged` with the PR state in one
 transaction. The event carries the PR number and landed SHA when known. Its time is the forge merge
 time when available, otherwise the observation time. One stable id per task and PR makes replay a
-no-op. A direct push alone adds no PR event.
+no-op. A direct push alone adds no PR event. Polling stops at close, so a reopened PR stays
+closed unmerged even if it later merges. A merge after **Finalize now** is never observed because
+the task has left `waiting_pr`.
 
 At most hourly the same worker checks the last 30 days of merges and recorded pushes (11a, pushed
 step 12 feature landings and committed Run app pushes). It reads the fetched default branch
 (`origin/HEAD`, otherwise the configured repository branch, using the local branch if there is no
-tracking ref). It never fetches. The sweep visits up to 200 first-parent commits across repositories
-and rotates the starting repository. It compares `git patch-id --stable` of the reversed landing
-diff against each later patch, using the first parent as the previous base for a merge. Missing
-SHAs, unavailable parents, oversized patches, history outside the scan and partial reverts can leave
-a revert undetected. A match writes one `outcome.reverted` per task and landed SHA with both SHAs
-and the reverting commit's date. Subjects play no part.
+tracking ref). It never fetches. Repositories share 200 first-parent commits per sweep and take
+turns when the budget runs out. An in-memory cursor resumes an unfinished comparison while the
+tip stays unchanged. A new tip or a worker restart starts the walk at the newest commit again.
 
-Step 11 gets up to five recent reversions or unmerged closures from earlier tasks of the same
-owner on this repository. Task id, date and single-line title travel inside the untrusted fence.
-All three events stay out of Activity.
+A merge uses the diff against its first parent. A single-parent landing must cover the task's
+recorded changed paths (the reviewed paths for Run app). Missing or capped gate 3 paths cannot
+establish coverage. This skips a rebased tip that only wrote knowledge or project state.
+The worker compares both directions with `git patch-id --verbatim`. The last matching patch in
+first-parent order decides the outcome. Commit subjects and clock order play no part.
+
+An inverse writes `outcome.reverted` with the landed and reverting SHAs and the reverting
+commit's date. Subsequent sweeps check only commits after the recorded match. A forward match
+supersedes a recorded revert with `outcome.reapplied`. Each successor names the event it replaces
+and has a deterministic id derived from it. Statistics and step 11 ignore superseded events,
+even when the successor falls outside the statistics window. Partial reverts and unreachable
+history are never detected. Missing objects, oversized patches or the scan limits can also
+leave a change unclassified.
+
+Step 11 gets up to five distinct earlier tasks with recent reversions or unmerged closures from
+the same owner on this repository. Task id, date and single-line title travel inside the untrusted
+fence. All four events stay out of Activity.
