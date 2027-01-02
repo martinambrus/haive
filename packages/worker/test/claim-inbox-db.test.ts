@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { and, eq, isNull } from 'drizzle-orm';
 import { createDatabase, schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
@@ -13,6 +13,8 @@ import {
   returnUnstartedNotices,
   type InboxNotice,
 } from '../src/step-engine/claim-inbox.js';
+import * as dispatcher from '../src/orchestrator/dispatcher.js';
+import { advanceStep } from '../src/step-engine/step-runner.js';
 import { insertOwnedRun } from '../src/step-engine/step-ownership.js';
 
 const url = process.env.CLAIM_INBOX_TEST_URL;
@@ -183,37 +185,101 @@ describe.skipIf(!url)('claim prompt transactions', () => {
     const f = await fixture();
     const m = schema.taskStepAgentMinings,
       i = schema.cliInvocations;
-    const [agent] = await db
-      .insert(m)
-      .values({ taskStepId: f.taskStepId, agentId: 'reviewer', dispatchPrompt: 'review' })
-      .returning();
-    const lost = await f.insert(await f.peek(), 0, 'agent_mining');
     const winner = await insertOwnedRun(db, f.taskStepId, {
       taskId: f.taskId,
       taskStepId: f.taskStepId,
       mode: 'agent_mining',
       prompt: 'review',
     });
-    const link = (id: string) =>
-      db
-        .update(m)
-        .set({ cliInvocationId: id })
-        .where(and(eq(m.id, agent!.id), eq(m.status, 'pending'), isNull(m.cliInvocationId)))
-        .returning();
-    expect(await link(winner.id)).toHaveLength(1);
-    expect(await link(lost.id)).toHaveLength(0);
-    await db.update(i).set({ supersededAt: new Date() }).where(eq(i.id, lost.id));
-    await returnUnstartedNotices(db, f.taskId, lost.id);
-    expect(await f.delivery()).toMatchObject({
+    // The competing pass takes the reserved agent while this pass builds its prompt.
+    // The runner must lose its own link, supersede its run and immediately refund the notice.
+    const build = vi
+      .spyOn(dispatcher, 'resolveTaskDispatch')
+      .mockImplementationOnce(async (_db, _task, request) => {
+        if (request.input.kind !== 'prompt') throw new Error('Expected a mining prompt');
+        const [linked] = await db
+          .update(m)
+          .set({ cliInvocationId: winner.id })
+          .where(
+            and(
+              eq(m.taskStepId, f.taskStepId),
+              eq(m.agentId, 'reviewer'),
+              eq(m.status, 'pending'),
+              isNull(m.cliInvocationId),
+            ),
+          )
+          .returning();
+        expect(linked).toBeDefined();
+        return {
+          mode: 'cli',
+          invocation: { kind: 'cli', spec: { command: 'fixture', args: [], env: {} } },
+          effectivePrompt: request.input.prompt,
+          providerId: null,
+          providerName: null,
+          provider: null,
+          adapter: null,
+          reason: 'fixture',
+        };
+      });
+    onTestFinished(() => build.mockRestore());
+    const enqueue = vi.fn();
+    const result = await advanceStep({
+      db,
+      taskId: f.taskId,
+      userId,
+      epoch: 0,
+      repoPath: '/fixture',
+      workspacePath: '/fixture',
+      cliProviderId: null,
+      providers: [],
+      deps: { enqueueCliInvocation: enqueue },
+      stepDef: {
+        metadata: {
+          id: 'first',
+          workflowType: 'workflow',
+          index: 0,
+          title: 'fixture',
+          description: 'fixture',
+          requiresCli: true,
+        },
+        attachmentContext: 'none',
+        detect: async () => ({}),
+        form: () => null,
+        agentMining: {
+          requiredCapabilities: ['tool_use'],
+          selectAgents: async () => [{ agentId: 'reviewer', agentTitle: null, prompt: 'review' }],
+        },
+        apply: async () => ({}),
+      },
+    });
+    expect(result.status).toBe('waiting_cli');
+    expect(build).toHaveBeenCalledOnce();
+    expect(enqueue).not.toHaveBeenCalled();
+    // Check before peek can reconcile a missed release.
+    const delivery = await f.delivery();
+    expect(delivery).toMatchObject({
       state: 'prompt_pending',
       reason: 'superseded',
       replayedAt: null,
+      promptInvocationId: expect.any(String),
+    });
+    const lost = await db.query.cliInvocations.findFirst({
+      where: eq(i.id, delivery!.promptInvocationId!),
+    });
+    expect(lost).toMatchObject({
+      mode: 'agent_mining',
+      supersededAt: expect.any(Date),
+      startedAt: null,
+      claimContext: { inboundExposed: true },
     });
     expect(
-      await db.query.taskStepAgentMinings.findFirst({ where: eq(m.id, agent!.id) }),
+      await db.query.taskStepAgentMinings.findFirst({ where: eq(m.taskStepId, f.taskStepId) }),
     ).toMatchObject({ cliInvocationId: winner.id, dispatchPrompt: 'review' });
+    expect(await db.query.cliInvocations.findFirst({ where: eq(i.id, winner.id) })).toMatchObject({
+      supersededAt: null,
+    });
     const next = await f.insert(await f.peek(), 0, 'agent_mining');
-    await returnUnstartedNotices(db, f.taskId, lost.id);
+    await returnUnstartedNotices(db, f.taskId, lost!.id);
     expect(await f.delivery()).toMatchObject({
       state: 'prompt_reserved',
       promptInvocationId: next.id,

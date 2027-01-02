@@ -1,6 +1,13 @@
 import { schema } from '@haive/database';
 import { expect, it, vi } from 'vitest';
-import { checkReceipt, notice, switches, watchInbox } from './support/claim-receipt.js';
+import { resolveTaskDispatch } from '../src/orchestrator/dispatcher.js';
+import {
+  checkReceipt,
+  notice,
+  originalPrompts,
+  switches,
+  watchInbox,
+} from './support/claim-receipt.js';
 import { ClaimReservationMiss } from '../src/step-engine/claim-inbox.js';
 import { classifyDagIssueFailure } from '../src/step-engine/dag-failure-class.js';
 import { STALE_CLAIM_PROMPT } from '../src/queues/cli-exec/failure-class.js';
@@ -13,16 +20,18 @@ import { grantFor } from './support/claim-dispatch.js';
 import type { ClaimDispatch } from '@haive/shared/task-claims';
 
 vi.mock('../src/orchestrator/dispatcher.js', () => ({
-  resolveTaskDispatch: async (
-    _db: unknown,
-    _task: string,
-    req: { input: { prompt: string }; claimDispatch?: ClaimDispatch },
-  ) => ({
-    mode: 'cli',
-    invocation: { kind: 'cli', spec: { stdin: req.input.prompt } },
-    effectivePrompt: req.input.prompt,
-    claimContext: grantFor(req.claimDispatch),
-  }),
+  resolveTaskDispatch: vi.fn(
+    async (
+      _db: unknown,
+      _task: string,
+      req: { input: { prompt: string }; claimDispatch?: ClaimDispatch },
+    ) => ({
+      mode: 'cli',
+      invocation: { kind: 'cli', spec: { stdin: req.input.prompt } },
+      effectivePrompt: req.input.prompt,
+      claimContext: grantFor(req.claimDispatch),
+    }),
+  ),
 }));
 vi.mock('../src/step-engine/step-runner.js', () => ({ resolvePreferredCli: async () => ({}) }));
 vi.mock('../src/secrets/user-git-identity.js', () => ({ resolveGitEnv: async () => ({}) }));
@@ -49,14 +58,15 @@ vi.mock('../src/step-engine/attachments-context.js', () => ({
   augmentPromptWithAttachments: async () => '',
 }));
 vi.mock('../src/step-engine/task-ledger.js', () => ({
-  augmentPromptWithLedger: async () => 'code',
+  augmentPromptWithLedger: async (_db: unknown, _task: string, prompt: string) => prompt,
 }));
 vi.mock('../src/step-engine/terseness-context.js', () => ({
-  augmentPromptWithTerseness: async () => 'code',
+  augmentPromptWithTerseness: async (prompt: string) => prompt,
 }));
 vi.mock('../src/step-engine/guidance-context.js', () => ({
   pendingGuidance: () => ({ [Symbol.asyncDispose]: async () => {} }),
-  augmentDagCoderPromptWithLearnedGuidance: async () => 'code',
+  augmentDagCoderPromptWithLearnedGuidance: async (_db: unknown, _task: string, prompt: string) =>
+    prompt,
 }));
 vi.mock('../src/step-engine/steps/workflow/_fix-attempts.js', () => ({
   ATTEMPT_INSTRUCTION: '',
@@ -163,7 +173,7 @@ it('redrives a stale DAG prompt as a transient failure', () => {
 async function dispatchDag(
   seat: 'issue' | 'reviewer' | 'review-fix',
   mode: (typeof switches)[number],
-  miss = false,
+  failure?: 'miss' | 'enqueue' | 'link',
 ) {
   const taskId = 'task',
     userId = 'user',
@@ -176,10 +186,13 @@ async function dispatchDag(
     sandboxWorkdir: '/workspace',
     logger: { info: vi.fn(), warn: vi.fn() },
   };
+  const dispatch = vi.mocked(resolveTaskDispatch).mockClear();
+  const refusal = new Error('dispatch refused');
   const sent: { invocationId: string; spec: unknown }[] = [];
   const deps = {
     enqueueCliInvocation: async (job: (typeof sent)[number]) => {
       sent.push(job);
+      if (failure === 'enqueue') throw refusal;
     },
   };
   const params = { taskId, userId, epoch: 2, providers: [], deps };
@@ -228,18 +241,22 @@ async function dispatchDag(
     }),
     update: () => ({ set: () => ({ where: () => ({ returning: async () => [current] }) }) }),
     insert: (table: unknown) => ({
-      values: (values: Record<string, unknown>) => ({
-        returning: async () => {
-          expect(table).toBe(schema.cliInvocations);
-          const row = { ...values, id: 'run-' + rows.length };
-          rows.push(row);
-          return [row];
-        },
-      }),
+      values: (values: Record<string, unknown>) => {
+        if (table === schema.dagAgentRuns && failure === 'link') throw refusal;
+        return {
+          returning: async () => {
+            expect(table).toBe(schema.cliInvocations);
+            const row = { ...values, id: 'run-' + rows.length };
+            rows.push(row);
+            return [row];
+          },
+        };
+      },
     }),
   };
   const inbox = watchInbox(db as never, mode);
-  if (miss) inbox.reserve.mockRejectedValueOnce(new ClaimReservationMiss([notice.eventId]));
+  if (failure === 'miss')
+    inbox.reserve.mockRejectedValueOnce(new ClaimReservationMiss([notice.eventId]));
   const ra = {
     db,
     current,
@@ -253,31 +270,50 @@ async function dispatchDag(
     attachmentsNotice: '',
     providers: [],
   };
-  if (seat === 'issue')
-    await resolveDagPhase(
-      db as never,
-      stepDef as never,
-      current as never,
-      ctx as never,
-      params as never,
-    );
-  else if (seat === 'reviewer') await resolveReviewPhase(ra as never);
-  else
-    await ingestReviewRun(
-      ra as never,
-      issues[0] as never,
-      { role: 'coder' } as never,
-      { supersededAt: new Date(), errorMessage: null, exitCode: null } as never,
-    );
+  async function run() {
+    if (seat === 'issue')
+      await resolveDagPhase(
+        db as never,
+        stepDef as never,
+        current as never,
+        ctx as never,
+        params as never,
+      );
+    else if (seat === 'reviewer') await resolveReviewPhase(ra as never);
+    else
+      await ingestReviewRun(
+        ra as never,
+        issues[0] as never,
+        { role: 'coder' } as never,
+        { supersededAt: new Date(), errorMessage: null, exitCode: null } as never,
+      );
+  }
+  if (failure === 'enqueue' || failure === 'link') {
+    await expect(run()).rejects.toBe(refusal);
+    expect(rows).toHaveLength(1);
+    expect(sent).toHaveLength(failure === 'link' ? 0 : 1);
+    expect(inbox.reserve).toHaveBeenCalledOnce();
+    expect(inbox.release).toHaveBeenCalledExactlyOnceWith(db, taskId, rows[0]!.id);
+    return;
+  }
+  await run();
   expect(rows).toHaveLength(seat === 'review-fix' ? 1 : 2);
   expect(sent).toHaveLength(rows.length);
   expect(inbox.peek).toHaveBeenCalledOnce();
   if (mode === 'on') expect(inbox.reserve).toHaveBeenCalledOnce();
   else inbox.checkDisabled();
   for (const [index, row] of rows.entries()) {
-    const delivered = mode === 'on' && !miss && index === 0;
+    const delivered = mode === 'on' && failure !== 'miss' && index === 0;
+    if (delivered) {
+      const request = dispatch.mock.calls[0]![2];
+      expect(request.input).toMatchObject({ prompt: row.prompt });
+      expect(request.hasClaimNotices).toBe(true);
+      expect(request.claimDispatch).toBeUndefined();
+    }
     checkReceipt(row, sent[index]!.spec, delivered);
-    expect(row.prompt).toBe(delivered ? 'code\n\n' + notice.text : 'code');
+    if (seat === 'issue')
+      expect(row.prompt).toBe(originalPrompts.issue + (delivered ? '\n\n' + notice.text : ''));
+    else if (delivered) expect(String(row.prompt).endsWith('\n\n' + notice.text)).toBe(true);
     expect(sent[index]).toMatchObject({ invocationId: row.id, spec: { stdin: row.prompt } });
   }
 }
@@ -293,5 +329,14 @@ it.each(switches)('delivers to the review fixer with %s', (mode) =>
 );
 it.each(['issue', 'reviewer', 'review-fix'] as const)(
   'rebuilds the DAG %s after a conditional miss',
-  (seat) => dispatchDag(seat, 'on', true),
+  (seat) => dispatchDag(seat, 'on', 'miss'),
+);
+
+it.each(['issue', 'reviewer', 'review-fix'] as const)(
+  'refunds the DAG %s reservation when enqueue fails',
+  (seat) => dispatchDag(seat, 'on', 'enqueue'),
+);
+it.each(['reviewer', 'review-fix'] as const)(
+  'refunds the DAG %s reservation when the agent link fails',
+  (seat) => dispatchDag(seat, 'on', 'link'),
 );
