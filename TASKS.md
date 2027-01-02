@@ -184,6 +184,12 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:27Z · 
 2. Branch admission is check-then-act: `01-worktree-setup.ts` ~:528 checks and ~:659-662 writes the column with no lock between and no unique index on the branch, so two setups for one branch can both pass. PRE-EXISTING, consequential (narrow window).
    Minor, same area: DAG-level merges of a legacy task are skipped by column-only reads (`left-open-merge.ts` ~:104, `stalled-redrive.ts` ~:964); column-set cancelled tasks with no finish event block Abort without a time bound (`left-open-merge.ts` ~:154-161); a skipped left-merge report is never retried (~:266); undo asks only live claimants (`undo-left-merge.ts` ~:577); `project-state/watch-admission.ts` ~:46 treats a NULL `worktree_path` as a root holder (fails closed).
 
+### T1115 · Human steering counts a queued, never-started invocation as active
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T06:53Z · in progress · kind: fix · found: TASKS_02's T1097 reviews, handed to TASKS_01 2027-01-02
+
+`POST /tasks/:id/steer-active-cli` and its helper treat an invocation with no `started_at` as active (`api/src/routes/tasks/index.ts` `isActiveInvocation` ~:2026-2031 and the route ~:2063-2096, `api/src/routes/tasks/_helpers.ts` `findActiveCliInvocation` ~:894-916), then persist a `steering.nudge` and report success even when Redis delivers it to nobody. The worker's forwarder (`worker/src/queues/cli-exec/steer-forwarder.ts` ~:67-78) also drops a steer that arrives before stdin is writable or after the result, with no signal back. Consequential. Direction: target only started, unended, unsuperseded invocations, and never record a nudge as delivered when nobody received it (`docs/architecture/steering.md`: a steer goes to a RUNNING CLI). Test gap: `api/test/task-invocation-state.test.ts` ~:54-71 lacks the unstarted, unsuperseded case. T1097 PR 5 builds on the corrected rule.
+
 ### T1114 · design · A JSON example quoted inside a longer fence can be read as the agent's report (T1111 leftover)
 
 status: open [parked: needs a design] 2027-01-02 by TASKS_01 (no parse-only fix found; resume with a prompt or reply contract, or on a user report of a wrong report being read) · kind: design · found: T1111 reviews 1 and 2, 2027-01-02
