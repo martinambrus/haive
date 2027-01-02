@@ -401,3 +401,14 @@ it('spends no history slots when the recorded revert is still the branch tip', a
     calls.mock.calls.some(([, argv]) => argv.includes('rev-list') || argv.includes('diff-tree')),
   ).toBe(false);
 });
+
+it('orders the revert by ancestry even when it predates the forge observation', async () => {
+  const { events, pushes, run, writes } = fixture();
+  events.length = 1;
+  events[0]!.createdAt = time(2.5);
+  pushes.length = 0;
+  await run();
+  expect([...writes.values()]).toMatchObject([
+    { createdAt: time(2), payload: { revertingSha: reverted } },
+  ]);
+});

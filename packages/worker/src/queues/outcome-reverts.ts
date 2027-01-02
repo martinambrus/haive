@@ -20,7 +20,6 @@ const log = logger.child({ module: 'outcome-reverts' });
 interface Landing {
   taskId: string;
   sha: string;
-  at: Date;
   paths: string[] | null;
   branch?: string;
 }
@@ -59,7 +58,7 @@ async function recentLandings(db: Database, since: Date, now: Date) {
       return;
     }
     const group = groups.get(row.repositoryId) ?? { ...row, landings: [] as Landing[] };
-    group.landings.push({ taskId: row.taskId, sha, at, paths, branch });
+    group.landings.push({ taskId: row.taskId, sha, paths, branch });
     groups.set(row.repositoryId, group);
   }
 
@@ -245,7 +244,6 @@ async function scan(
   repo: Checkout & { landings: Landing[] },
   budget: { left: number },
   cursors: Map<string, HistoryCursor>,
-  now: Date,
   signal: AbortSignal,
   gitLimits: typeof GIT_LIMITS,
 ) {
@@ -303,13 +301,13 @@ async function scan(
     });
     if (!remaining.length) return;
     const boundaries = new Set(remaining.map((row) => row.boundary));
-    const first = targets.reduce((min, row) => Math.min(min, row.at.getTime()), now.getTime());
+    // The window applies to landings. Commit clocks can predate the forge
+    // observation, and --since would stop the walk at the first skewed clock.
     const history = await git([
       'rev-list',
       '--timestamp',
       '--parents',
       '--first-parent',
-      '--since=@' + Math.floor(first / 1000),
       '--max-count=' + budget.left,
       resume?.next ?? tip,
       ...(boundaries.size === 1 ? ['^' + remaining[0]!.boundary] : []),
@@ -356,7 +354,6 @@ async function scan(
         }
         let last: { sha: string; at: Date; reverted: boolean } | undefined;
         for (const commit of commits.slice(0, pos < 0 ? commits.length : pos).reverse()) {
-          if (commit.at < target.at || commit.at > now) continue;
           // An unreadable patch could undo a previous match. Fail the comparison
           // instead of treating a missing answer as an unrelated commit.
           if (!patches.has(commit.sha))
@@ -426,7 +423,7 @@ export async function sweepReverts(
       const budget = { left: quota };
       rotation.start = (start + i + 1) % groups.length;
       try {
-        await scan(db, repo, budget, rotation.cursors, now, signal, gitLimits);
+        await scan(db, repo, budget, rotation.cursors, signal, gitLimits);
       } catch (error) {
         log.debug(
           { repositoryId: repo.repositoryId, ...safeErrorDetails(error) },
