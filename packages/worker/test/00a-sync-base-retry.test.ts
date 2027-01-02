@@ -1,9 +1,9 @@
 import path from 'node:path';
-import * as ownership from '../src/step-engine/step-ownership.js';
 import { readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { gitRun } from '../src/repo/git-exec.js';
 import * as merge from '../src/step-engine/git-merge.js';
+import * as ownership from '../src/step-engine/step-ownership.js';
 import { syncBaseStep } from '../src/step-engine/steps/workflow/00a-sync-base.js';
 import { claimFake } from './merge-dir-claim-fake.js';
 import { failGit } from './support/fake-git.js';
@@ -78,7 +78,9 @@ async function retry(failure?: 'fetch' | 'rev-list') {
     tasks: { findFirst: async () => ({ repositoryId: 'repo' }), findMany: async () => [] },
     repositories: { findFirst: async () => ({ secretMaskAllow: [], secretMaskDenyExtend: [] }) },
     taskSteps: { findFirst: async () => row },
-    mergeDirClaims: { findFirst: async () => ({ taskStepId: ctx.taskStepId }) },
+    mergeDirClaims: {
+      findFirst: async () => ({ taskStepId: claimFake.claims.get(local)?.stepId }),
+    },
   });
   Object.assign(ctx.db, {
     insert: () => ({ values: events }),
@@ -124,6 +126,7 @@ it.each([
   expect(result.reason).toMatch(/merge of origin\/main into main was aborted/i);
   if (action === 'skip') expect(result.reason).toContain('keep the local branch');
   else {
+    await expectMovedFile(local);
     expect(await git(local, 'rev-parse', 'release')).toBe(saved.incomingSha);
     expect(events).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -139,6 +142,8 @@ it.each([
 
 it('keeps the claim and the saved merge when Git refuses the abort on Retry', async () => {
   const { local, apply, row, saved, events } = await retry();
+  await startFixer(local, saved);
+  await writeFileNoFollow(local, 'extra', 'outside the conflict');
   const shim = await failGit(['merge', '--abort']);
   try {
     await expect(apply('release', 'merge')).rejects.toThrow(
@@ -146,13 +151,20 @@ it('keeps the claim and the saved merge when Git refuses the abort on Retry', as
     );
     expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(saved.incomingSha);
     expect(claimFake.claims.get(local)?.stepId).toBe('step1');
-    expect(row.mergeResolveState).toEqual(saved);
+    expect(row.mergeResolveState).toEqual({ ...saved, fixBaseline: null });
+    await expectMovedFile(local);
     expect(events).toHaveBeenCalledWith(
       expect.objectContaining({ eventType: 'merge.abort_failed' }),
     );
   } finally {
     await shim.restore();
   }
+  await expect(apply('main', 'skip')).resolves.toMatchObject({ strategy: 'skipped' });
+  expect(
+    events.mock.calls.filter(([event]) => event.eventType === 'merge.fixer_leftovers'),
+  ).toHaveLength(1);
+  await expectMovedFile(local);
+  expect(claimFake.claims.has(local)).toBe(false);
 });
 
 it('refuses to abort a different merge on Retry', async () => {
@@ -178,8 +190,8 @@ it.each([
     const { local, ctx, detected, apply, saved, row } = await retry(failure);
     if (failure === 'fetch') expect(detected.fetchOk).toBe(false);
     if (failure === 'rev-list') expect(detected.compareError).toBeTruthy();
-    const form = await syncBaseStep.form!(ctx, detected);
-    expect(form.fields.some((field) => field.id === 'syncAction')).toBe(!failure);
+    const form = syncBaseStep.form!(ctx, detected);
+    expect(form?.fields.some((field) => field.id === 'syncAction')).toBe(!failure);
     if (action === 'merge')
       expect(syncBaseStep.mergeResolve!.selectedMerge({ syncAction: action }, detected)).toBe(
         false,
@@ -197,9 +209,9 @@ it.each([
 
 it('warns about discarding a resolution only for this step’s open merge', async () => {
   const { ctx, detected, saved } = await retry();
-  const warning = async (result: typeof detected) =>
-    (await syncBaseStep.form!(ctx, result)).fields.find((field) => field.id === 'openMerge');
-  expect(await warning(detected)).toMatchObject({
+  const warning = (result: typeof detected) =>
+    syncBaseStep.form!(ctx, result)?.fields.find((field) => field.id === 'openMerge');
+  expect(warning(detected)).toMatchObject({
     type: 'note',
     variant: 'warning',
     body: expect.stringMatching(
@@ -207,7 +219,7 @@ it('warns about discarding a resolution only for this step’s open merge', asyn
     ),
   });
   saved.incomingSha = saved.baseShaBefore;
-  expect(await warning(await syncBaseStep.detect!(ctx))).toBeUndefined();
+  expect(warning(await syncBaseStep.detect!(ctx))).toBeUndefined();
 });
 
 it('reports a held index without attempting an abort', async () => {
@@ -262,4 +274,46 @@ it('warns when the merge ended by hand with a fixer baseline still recorded', as
   } finally {
     warning.mockRestore();
   }
+});
+
+async function expectMovedFile(local: string) {
+  const moved = await readFileNoFollow(local, '.haive/merge-leftovers/t1/fixer/files/extra');
+  expect(moved?.data.toString()).toBe('outside the conflict');
+}
+
+it.each(['branch', 'HEAD'] as const)(
+  'refuses a changed %s even with the same incoming commit',
+  async (changed) => {
+    const { local, apply, saved } = await retry();
+    if (changed === 'branch') {
+      await git(local, 'branch', 'other', 'HEAD');
+      await git(local, 'symbolic-ref', 'HEAD', 'refs/heads/other');
+      expect(await git(local, 'rev-parse', 'HEAD')).toBe(saved.baseShaBefore);
+    } else {
+      saved.baseShaBefore = saved.incomingSha;
+    }
+    await expect(apply('main', 'skip')).rejects.toThrow(
+      new RegExp('merge Haive did not start.*' + changed + '.*repository terminal.*Retry', 'i'),
+    );
+    expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(saved.incomingSha);
+    expect(claimFake.claims.get(local)?.stepId).toBe('step1');
+  },
+);
+
+it('leaves another step’s claim and merge alone on Skip', async () => {
+  const { local, apply, saved } = await retry();
+  const other = { taskId: 'other', stepId: 'step2', title: 'other' };
+  claimFake.claims.set(local, other);
+  await expect(apply('main', 'skip')).resolves.toMatchObject({ strategy: 'skipped' });
+  expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(saved.incomingSha);
+  expect(claimFake.claims.get(local)).toEqual(other);
+  expect(claimFake.released).toEqual([]);
+});
+
+it('refuses to abort while another task works in the checkout', async () => {
+  const { local, apply, saved, ctx } = await retry();
+  Object.assign(ctx.db.query.tasks, { findMany: async () => [{ id: 'other' }] });
+  await expect(apply('main', 'skip')).rejects.toThrow(/Another task.*checkout.*Retry/i);
+  expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(saved.incomingSha);
+  expect(claimFake.claims.get(local)?.stepId).toBe('step1');
 });
