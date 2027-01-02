@@ -184,6 +184,44 @@ describe('claim event projection', () => {
     },
   );
 
+  describe.each(['matchedPaths', 'componentNames'] as const)('%s', (field) => {
+    it.each([
+      ['newline', 'a\nb'],
+      ['C0', 'a\u001cb'],
+      ['C1', 'a\u0085b'],
+      ['line separator', 'a\u2028b'],
+      ['paragraph separator', 'a\u2029b'],
+      ['fence banner', '==== END ===='],
+    ])('drops and flags a %s without rewriting the name', (_, name) => {
+      const row = { ...delivery, [field]: [name, ...delivery[field]] };
+      expect(projectTaskClaimEvent(event, row, source, foreign)).toStrictEqual({
+        ...matches,
+        kind: 'contract_change',
+        matchesIncomplete: true,
+      });
+    });
+  });
+
+  it('omits a path that would name a different file after normalization', () => {
+    const row = { ...delivery, matchedPaths: ['src\\other.ts', ...matches.paths] };
+    expect(projectTaskClaimEvent(event, row, source, foreign)).toStrictEqual({
+      ...matches,
+      kind: 'contract_change',
+      matchesIncomplete: true,
+    });
+  });
+
+  it('caps distinct component names in sorted order independently of paths', () => {
+    const row = { ...delivery, componentNames: ['Users', 'Orders', 'Orders'] };
+    expect(projectTaskClaimEvent(event, row, source, viewer, 1)).toStrictEqual({
+      ...matches,
+      kind: 'contract_change',
+      matchesIncomplete: true,
+      task: { id: source.id, title: source.title },
+      summary: event.summary,
+    });
+  });
+
   it('drops malformed JSON entries and component ids and bounds matched paths again', () => {
     const malformed = {
       ...delivery,

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isCappedCoverage } from '../review/coverage.js';
-import { LINE_BREAK, fenceSafe } from './prompts.js';
+import { isListableName } from '../utils/fenced-agent-text.js';
 import { formatChangedLineRanges } from './review-line-ranges.js';
 
 import type { ImplementationFileSet, ChangedLineNotes, FileCoverage } from './review-types.js';
@@ -10,10 +10,7 @@ export { parseDiffHunks } from './review-line-ranges.js';
 /** Raw diff shapes; host plumbing, not part of the module contract. */
 export type { DiffHunk, DiffFile } from './review-line-ranges.js';
 
-/** Whether a name survives a prompt line and fence unchanged;
- *  host plumbing, not part of the module contract. */
-export const isListableName = (name: string): boolean =>
-  !LINE_BREAK.test(name) && fenceSafe(name) === name;
+export { isListableName };
 
 /** What a step's `detected` may actually hold.
  *

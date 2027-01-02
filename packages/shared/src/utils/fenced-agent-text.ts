@@ -20,6 +20,11 @@ export const fenceSafe = (s: string): string =>
  *  host plumbing, not part of the module contract. */
 export const LINE_BREAK = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/;
 
+/** Whether a name survives a prompt line and fence unchanged;
+ *  host plumbing, not part of the module contract. */
+export const isListableName = (name: string): boolean =>
+  !LINE_BREAK.test(name) && fenceSafe(name) === name;
+
 /** Wrap ONE block of agent-authored text in the fence. Called at PROMPT-BUILD time, for
  *  the same persisted-state reason `fencedDebtBlock` gives.
  *

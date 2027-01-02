@@ -1,10 +1,11 @@
 import { canonicalUuid, schema } from '@haive/database';
 import {
-  boundClaimPaths,
   CLAIM_COMPONENT_ID,
   MAX_TASK_CLAIM_FILES,
+  normalizeClaimPaths,
   type TaskClaimView,
 } from './task-claim-paths.js';
+import { isListableName } from './utils/fenced-agent-text.js';
 
 type Event = typeof schema.taskClaimEvents.$inferSelect;
 type Delivery = typeof schema.taskClaimEventDeliveries.$inferSelect;
@@ -21,7 +22,8 @@ export interface TaskClaimEventView {
 }
 
 /** The caller supplies the current source and authenticated viewer from one snapshot.
- * Only the addressed subset belongs on the receiver's page or in its prompt. */
+ * Only the addressed subset belongs on the receiver's page or in its prompt.
+ * The prompt renderer must still fence every value because even a listable name is untrusted. */
 export function projectTaskClaimEvent(
   event: Pick<
     Event,
@@ -40,7 +42,7 @@ export function projectTaskClaimEvent(
   >,
   source: CurrentTask & { title?: string | null },
   viewer: CurrentTask,
-  maxFiles = MAX_TASK_CLAIM_FILES,
+  maxPerList = MAX_TASK_CLAIM_FILES,
 ): TaskClaimEventView | null {
   if (
     delivery.eventId !== event.id ||
@@ -66,17 +68,19 @@ export function projectTaskClaimEvent(
   }
 
   // JSON arrays can contain objects even when the column's TypeScript type says string[].
+  const listable = (name: unknown): name is string =>
+    typeof name === 'string' && isListableName(name);
   const matchedPaths = new Set(delivery.matchedPaths);
   const componentNames = new Set(delivery.componentNames);
-  const paths = boundClaimPaths(
-    [...matchedPaths].filter((path) => typeof path === 'string'),
-    maxFiles,
-  ).files;
+  // A normalized spelling can refer to a different file. Only show exact matches from the delivery.
+  const paths = normalizeClaimPaths([...matchedPaths].filter(listable))
+    .filter((path) => matchedPaths.has(path))
+    .slice(0, maxPerList);
   const components = [...componentNames]
-    .filter(
-      (name) => typeof name === 'string' && !CLAIM_COMPONENT_ID.test(canonicalUuid(name.trim())),
-    )
-    .sort();
+    .filter(listable)
+    .filter((name) => !CLAIM_COMPONENT_ID.test(canonicalUuid(name.trim())))
+    .sort()
+    .slice(0, maxPerList);
   const view: TaskClaimEventView = {
     kind,
     paths,
