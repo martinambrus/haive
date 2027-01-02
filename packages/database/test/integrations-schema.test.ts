@@ -171,9 +171,10 @@ describe('integration tables', () => {
     ]);
   });
 
-  it('declares the integrations a CLI run was given last on the invocation, optional', () => {
-    const last = getTableConfig(schema.cliInvocations).columns.at(-1);
-    expect([last?.name, last?.columnType, last?.notNull]).toEqual([
+  it('keeps the optional invocation integrations stamp after truncation_retry', () => {
+    const columns = getTableConfig(schema.cliInvocations).columns;
+    const stamp = columns[columns.findIndex((column) => column.name === 'truncation_retry') + 1];
+    expect([stamp?.name, stamp?.columnType, stamp?.notNull]).toEqual([
       'integrations',
       'PgJsonb',
       false,

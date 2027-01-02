@@ -1352,6 +1352,17 @@ export const cliInvocations = pgTable(
         access: 'read' | 'write';
       }>
     >(),
+    /** Only the host can grant claim messaging to a run. Older rows grant nothing. */
+    claimContext: jsonb('claim_context').$type<{
+      version: 1;
+      seat: string;
+      canSend: boolean;
+      canReceive: boolean;
+      epoch: number;
+      stepGeneration: number;
+      claimedAt: string;
+      inboundExposed: boolean;
+    }>(),
   },
   (table) => [
     index('cli_invocations_task_id_idx').on(table.taskId),

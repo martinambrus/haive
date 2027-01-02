@@ -1,5 +1,9 @@
 import {
   pgTable,
+  bigserial,
+  check,
+  smallint,
+  varchar,
   uuid,
   timestamp,
   jsonb,
@@ -148,5 +152,143 @@ export const taskClaimParks = pgTable(
     uniqueIndex('task_claim_parks_step_live_idx')
       .on(table.taskStepId)
       .where(sql`${table.state} in ('waiting', 'resuming')`),
+  ],
+);
+
+/** One publication survives replans and summary expiry. The owner snapshot prevents a joint
+ * transfer of both tasks from granting access to the former owner's text. */
+export const taskClaimEvents = pgTable(
+  'task_claim_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    publicationKey: varchar('publication_key', { length: 256 }).notNull(),
+    version: smallint('version').notNull().default(1),
+    kind: varchar('kind', {
+      length: 32,
+      enum: ['made', 'grown', 'landed', 'ended_without_landing', 'proceeded', 'announce'],
+    }).notNull(),
+    announceKind: varchar('announce_kind', {
+      length: 32,
+      enum: ['contract_change', 'rename', 'removal', 'new_api'],
+    }),
+    repositoryId: uuid('repository_id').notNull(),
+    sourceTaskId: uuid('source_task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    sourceUserId: uuid('source_user_id').notNull(),
+    sourceClaimedAt: timestamp('source_claimed_at', { mode: 'string' }),
+    createdAt: timestamp('created_at', { mode: 'string' })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+    sourceStepId: uuid('source_step_id'),
+    sourceInvocationId: uuid('source_invocation_id'),
+    parkId: uuid('park_id'),
+    data: jsonb('data')
+      .$type<{ paths?: string[]; componentIds?: string[]; proceededBy?: string }>()
+      .notNull()
+      .default({}),
+    summary: varchar('summary', { length: 512 }),
+    summaryScrubbedAt: timestamp('summary_scrubbed_at', { mode: 'string' }),
+  },
+  (t) => [
+    unique('task_claim_events_publication_key').on(t.publicationKey),
+    check(
+      'task_claim_events_kind',
+      sql`${t.kind} in ('made', 'grown', 'landed', 'ended_without_landing', 'proceeded', 'announce')`,
+    ),
+    check(
+      'task_claim_events_announce_kind',
+      sql`(${t.kind} = 'announce') = (${t.announceKind} is not null)
+      and ${t.announceKind} in ('contract_change', 'rename', 'removal', 'new_api')`,
+    ),
+    check(
+      'task_claim_events_data',
+      sql`jsonb_typeof(${t.data}) = 'object' and octet_length(${t.data}::text) <= 262144`,
+    ),
+    check(
+      'task_claim_events_summary',
+      sql`${t.summary} is null or (${t.kind} = 'announce' and octet_length(${t.summary}) <= 512 and ${t.summaryScrubbedAt} is null)`,
+    ),
+    index('task_claim_events_source_time_idx').on(t.sourceTaskId, t.createdAt),
+  ],
+);
+
+/** Keep the steer target and evidence when a different invocation takes the prompt fallback.
+ * The current state's deadline drives recovery without expiring a held receiver. */
+export const taskClaimEventDeliveries = pgTable(
+  'task_claim_event_deliveries',
+  {
+    eventId: uuid('event_id')
+      .notNull()
+      .references(() => taskClaimEvents.id, { onDelete: 'cascade' }),
+    receiverTaskId: uuid('receiver_task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    receiverClaimedAt: timestamp('receiver_claimed_at', { mode: 'string' }).notNull(),
+    matchedPaths: jsonb('matched_paths').$type<string[]>().notNull().default([]),
+    componentNames: jsonb('component_names').$type<string[]>().notNull().default([]),
+    sameOwnerAtSend: boolean('same_owner_at_send').notNull(),
+    orderKey: bigserial('order_key', { mode: 'bigint' }).notNull(),
+    state: varchar('state', {
+      length: 24,
+      enum: [
+        'visible',
+        'pending',
+        'steering',
+        'steered',
+        'prompt_pending',
+        'prompt_reserved',
+        'prompted',
+        'undelivered',
+        'uncertain',
+        'expired',
+        'disabled',
+      ],
+    }).notNull(),
+    targetInvocationId: uuid('target_invocation_id'),
+    attemptId: uuid('attempt_id'),
+    deadlineAt: timestamp('deadline_at', { mode: 'string' }),
+    steerWrittenAt: timestamp('steer_written_at', { mode: 'string' }),
+    steerConsumedAt: timestamp('steer_consumed_at', { mode: 'string' }),
+    promptInvocationId: uuid('prompt_invocation_id'),
+    promptReservedAt: timestamp('prompt_reserved_at', { mode: 'string' }),
+    promptedAt: timestamp('prompted_at', { mode: 'string' }),
+    replayedAt: timestamp('replayed_at', { mode: 'string' }),
+    settledAt: timestamp('settled_at', { mode: 'string' }),
+    reason: varchar('reason', {
+      length: 32,
+      enum: [
+        'no_target',
+        'publish_failed',
+        'rejected',
+        'superseded',
+        'no_evidence',
+        'receiver_ended',
+        'tenure_changed',
+        'no_match',
+        'disabled',
+        'uncertain',
+      ],
+    }),
+  },
+  (t) => [
+    primaryKey({ name: 'task_claim_event_deliveries_pk', columns: [t.eventId, t.receiverTaskId] }),
+    check(
+      'task_claim_event_deliveries_matches',
+      sql`jsonb_typeof(${t.matchedPaths}) = 'array' and octet_length(${t.matchedPaths}::text) <= 262144
+      and jsonb_typeof(${t.componentNames}) = 'array' and octet_length(${t.componentNames}::text) <= 65536`,
+    ),
+    check(
+      'task_claim_event_deliveries_state',
+      sql`${t.state} in ('visible', 'pending', 'steering', 'steered', 'prompt_pending', 'prompt_reserved', 'prompted', 'undelivered', 'uncertain', 'expired', 'disabled')`,
+    ),
+    check(
+      'task_claim_event_deliveries_reason',
+      sql`${t.reason} in ('no_target', 'publish_failed', 'rejected', 'superseded', 'no_evidence', 'receiver_ended', 'tenure_changed', 'no_match', 'disabled', 'uncertain')`,
+    ),
+    uniqueIndex('task_claim_event_deliveries_receiver_order_idx').on(t.receiverTaskId, t.orderKey),
+    index('task_claim_event_deliveries_outstanding_idx')
+      .on(t.state, t.deadlineAt)
+      .where(sql`${t.state} in ('pending', 'steering', 'prompt_pending', 'prompt_reserved')`),
   ],
 );

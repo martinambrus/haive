@@ -12,16 +12,20 @@ const references = (table: PgTable) =>
   }));
 
 describe('durable cross-task claim protocol', () => {
-  it('exports all three tables through the database barrel and fake database query surface', () => {
+  it('exports the protocol tables through the database barrel and fake database query surface', () => {
     const tables = {
       taskClaimDependencies: schema.taskClaimDependencies,
       taskClaimReleases: schema.taskClaimReleases,
       taskClaimParks: schema.taskClaimParks,
+      taskClaimEvents: schema.taskClaimEvents,
+      taskClaimEventDeliveries: schema.taskClaimEventDeliveries,
     };
     expect(Object.values(tables).map((table) => getTableConfig(table).name)).toEqual([
       'task_claim_dependencies',
       'task_claim_releases',
       'task_claim_parks',
+      'task_claim_events',
+      'task_claim_event_deliveries',
     ]);
     expect(Object.keys(createFakeDb(tables).db.query)).toEqual(Object.keys(tables));
     const omitted = createFakeDb({ tasks: schema.tasks });
@@ -99,10 +103,51 @@ describe('durable cross-task claim protocol', () => {
     expect(config.checks).toEqual([]);
   });
 
+  it('keeps publication history and delivery order independent of mutable claims and steps', () => {
+    const events = schema.taskClaimEvents;
+    const deliveries = schema.taskClaimEventDeliveries;
+    expect(references(events)).toEqual([
+      { columns: ['source_task_id'], table: 'tasks', onDelete: 'cascade' },
+    ]);
+    expect(references(deliveries)).toEqual([
+      { columns: ['event_id'], table: 'task_claim_events', onDelete: 'cascade' },
+      { columns: ['receiver_task_id'], table: 'tasks', onDelete: 'cascade' },
+    ]);
+    expect(events.sourceClaimedAt.dataType).toBe('string');
+    expect(deliveries.receiverClaimedAt.dataType).toBe('string');
+    expect(events.summary.notNull).toBe(false);
+    expect(events.summaryScrubbedAt.notNull).toBe(false);
+    expect(getTableConfig(events).uniqueConstraints[0]?.columns.map((c) => c.name)).toEqual([
+      'publication_key',
+    ]);
+    expect(getTableConfig(deliveries).primaryKeys[0]?.columns.map((c) => c.name)).toEqual([
+      'event_id',
+      'receiver_task_id',
+    ]);
+    const indexColumns = (table: PgTable) =>
+      getTableConfig(table).indexes.map(({ config }) =>
+        config.columns.map((column) => 'name' in column && column.name),
+      );
+    expect(indexColumns(events)).toEqual([['source_task_id', 'created_at']]);
+    expect(indexColumns(deliveries)).toEqual([
+      ['receiver_task_id', 'order_key'],
+      ['state', 'deadline_at'],
+    ]);
+    const predicate = getTableConfig(deliveries).indexes[1]!.config.where!;
+    expect(new PgDialect().sqlToQuery(predicate).sql).toBe(
+      `"task_claim_event_deliveries"."state" in ('pending', 'steering', 'prompt_pending', 'prompt_reserved')`,
+    );
+  });
+
   it('appends nullable structural markers without changing existing defaults', () => {
     expect(columns(schema.taskSteps).at(-1)).toBe('claim_wait_id');
     expect(columns(schema.taskDagPlans).at(-1)).toBe('execution_batch');
-    for (const column of [schema.taskSteps.claimWaitId, schema.taskDagPlans.executionBatch]) {
+    expect(columns(schema.cliInvocations).slice(-2)).toEqual(['integrations', 'claim_context']);
+    for (const column of [
+      schema.taskSteps.claimWaitId,
+      schema.taskDagPlans.executionBatch,
+      schema.cliInvocations.claimContext,
+    ]) {
       expect(column.notNull).toBe(false);
       expect(column.hasDefault).toBe(false);
     }

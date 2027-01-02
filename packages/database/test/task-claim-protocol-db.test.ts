@@ -284,4 +284,117 @@ describe.skipIf(!url)('durable task claim protocol (real PostgreSQL)', () => {
     `);
     expect([...joined]).toEqual([{ tenure }]);
   });
+
+  const events = schema.taskClaimEvents;
+  const deliveries = schema.taskClaimEventDeliveries;
+  function publish(overrides: Partial<typeof events.$inferInsert> = {}) {
+    return db
+      .insert(events)
+      .values({
+        publicationKey: generation,
+        kind: 'announce',
+        announceKind: 'rename',
+        repositoryId,
+        sourceTaskId: waiter,
+        sourceUserId: owner,
+        sourceClaimedAt: tenure,
+        sourceStepId: step,
+        summary: 'Renaming the order field',
+        ...overrides,
+      })
+      .returning();
+  }
+
+  function address(eventId: string, receiverTaskId = holder) {
+    return db
+      .insert(deliveries)
+      .values({
+        eventId,
+        receiverTaskId,
+        receiverClaimedAt: laterTenure,
+        sameOwnerAtSend: true,
+        state: 'pending',
+      })
+      .returning();
+  }
+
+  it('deduplicates publication after summary expiry and addresses once per receiver', async () => {
+    const [event] = await publish();
+    expect(event).toMatchObject({ sourceClaimedAt: tenure, version: 1 });
+    await db
+      .update(events)
+      .set({ summary: null, summaryScrubbedAt: laterTenure })
+      .where(eq(events.id, event!.id));
+    await expect(publish()).rejects.toMatchObject({
+      cause: { code: '23505', constraint_name: 'task_claim_events_publication_key' },
+    });
+    const [first] = await address(event!.id);
+    expect(first!.receiverClaimedAt).toBe(laterTenure);
+    await expect(address(event!.id)).rejects.toMatchObject({
+      cause: { code: '23505', constraint_name: 'task_claim_event_deliveries_pk' },
+    });
+    await address(event!.id, otherHolder);
+    const [next] = await publish({ publicationKey: randomUUID() });
+    const [second] = await address(next!.id);
+    expect(second!.orderKey).toBeGreaterThan(first!.orderKey);
+  });
+
+  it('keeps historical references across step deletion and cascades only the deleted task’s rows', async () => {
+    const [event] = await publish();
+    await address(event!.id);
+    const remaining = await address(event!.id, otherHolder);
+    const history = () => db.select().from(events).where(eq(events.id, event!.id));
+    const addresses = () => db.select().from(deliveries).where(eq(deliveries.eventId, event!.id));
+    await db.delete(schema.taskSteps).where(eq(schema.taskSteps.id, step));
+    await db.delete(schema.tasks).where(eq(schema.tasks.id, holder));
+    expect(await history()).toEqual([event]);
+    expect(await addresses()).toEqual(remaining);
+    await db.delete(schema.tasks).where(eq(schema.tasks.id, waiter));
+    expect(await history()).toEqual([]);
+    expect(await addresses()).toEqual([]);
+  });
+
+  it('rejects unknown kinds, invalid announcement fields and unbounded text', async () => {
+    const [event] = await publish({ kind: 'made', announceKind: null, summary: null });
+    const change = (assignment: ReturnType<typeof sql>) =>
+      db.execute(sql`update task_claim_events set ${assignment} where id = ${event!.id}`);
+    await expect(change(sql`kind = 'other'`)).rejects.toMatchObject({
+      cause: { code: '23514', constraint_name: 'task_claim_events_kind' },
+    });
+    for (const assignment of [
+      sql`kind = 'announce'`,
+      sql`announce_kind = 'rename'`,
+      sql`kind = 'announce', announce_kind = 'chat'`,
+    ]) {
+      await expect(change(assignment)).rejects.toMatchObject({
+        cause: { code: '23514', constraint_name: 'task_claim_events_announce_kind' },
+      });
+    }
+    await expect(change(sql`data = '[]'::jsonb`)).rejects.toMatchObject({
+      cause: { code: '23514', constraint_name: 'task_claim_events_data' },
+    });
+    await expect(
+      publish({ publicationKey: randomUUID(), summary: 'é'.repeat(257) }),
+    ).rejects.toMatchObject({
+      cause: { code: '23514', constraint_name: 'task_claim_events_summary' },
+    });
+    await address(event!.id);
+    for (const field of ['state', 'reason']) {
+      await expect(
+        db.execute(
+          sql`update task_claim_event_deliveries set ${sql.identifier(field)} = 'other' where event_id = ${event!.id}`,
+        ),
+      ).rejects.toMatchObject({
+        cause: { code: '23514', constraint_name: 'task_claim_event_deliveries_' + field },
+      });
+    }
+  });
+
+  it('leaves an unstamped invocation without a claim grant', async () => {
+    const [row] = await db
+      .insert(schema.cliInvocations)
+      .values({ taskId: waiter, mode: 'cli', prompt: 'fixture' })
+      .returning();
+    expect(row!.claimContext).toBeNull();
+  });
 });
