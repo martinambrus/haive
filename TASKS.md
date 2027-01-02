@@ -212,9 +212,11 @@ Progress 2027-01-02T06:52Z: PR #2042. Leftovers, both PRE-EXISTING: a legacy str
 
 ### T1110 · FNF[plan-ordering-guard]: plan ordering guard, T1072 leftovers
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · in progress · kind: fix · found: T1072 parked audit, handed to TASKS_01 by TASKS_02 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · in review #2043 · kind: fix · found: T1072 parked audit, handed to TASKS_01 by TASKS_02 2027-01-02
 
 The four items of T1072's `Leftovers (parked audit)` paragraph: a failed ordering task revived by Retry or allowance auto-resume can start beside a new pass (billable); budget-held and dead advisory tasks count as pending (`plan-advisories.ts`); the disabled Order button says "wait for it to finish" for a paused or dead pass; a `plan_build` in its `03-plan-sequence` step can run beside a standalone pass (intent to verify first).
+
+Progress 2027-01-02T07:09Z: PR #2043 (all four items; plan builds reserve ordering once started, a never-started draft holds nothing and its Start is checked under the same lock; refusals link the blocking task; allowance auto-resume stays armed on an ordering refusal). Leftover, PRE-EXISTING minor: onboarding `10_8-plan-build` holds no ordering reservation and skips only when a plan root exists (`worker/src/step-engine/steps/onboarding/10_8-plan-build.ts` ~:39-47); the effect of two concurrent builders is not verified.
 
 ### T1111 · FNF[scanfences-remainder]: hand-rolled fence readers left after T1088
 
