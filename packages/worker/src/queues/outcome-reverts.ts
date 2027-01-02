@@ -203,7 +203,7 @@ async function patchId(git: Git, sha: string, reverse: boolean) {
     '--',
   ]);
   if (!diff) return null;
-  const id = await git(['patch-id', '--stable'], Buffer.from(diff, 'latin1'));
+  const id = await git(['patch-id', '--verbatim'], Buffer.from(diff, 'latin1'));
   const patch = fullCommitSha(id.split(' ')[0]);
   if (!patch) throw new Error('Unrecognized patch id');
   return patch;

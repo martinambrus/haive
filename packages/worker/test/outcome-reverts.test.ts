@@ -24,6 +24,7 @@ let squash: string;
 let squashRevert: string;
 let reapplied: string;
 let revertedAgain: string;
+let indented: string;
 
 async function checkoutAt(sha: string) {
   const local = await mkdtemp(join(tmpdir(), 'outcome-copy-'));
@@ -91,6 +92,17 @@ beforeAll(async () => {
   reapplied = git('rev-parse', 'HEAD');
   git('revert', '--no-edit', reapplied);
   revertedAgain = git('rev-parse', 'HEAD');
+  git('checkout', '-qb', 'indent', undone);
+  const indent = async (n: number) => {
+    await writeFile(join(root, 'base'), ' '.repeat(n) + 'content\n');
+    git('commit', '-qam', 'change indentation');
+  };
+  await indent(4);
+  indented = git('rev-parse', 'HEAD');
+  git('checkout', '-qb', 'dedent');
+  git('revert', '--no-edit', indented);
+  git('checkout', '-q', 'indent');
+  await indent(8);
   git('checkout', '-q', 'side');
 });
 afterAll(async () => rm(root, { force: true, recursive: true }));
@@ -337,6 +349,23 @@ it('supersedes earlier observations across sweeps, including another revert at t
       eventType: 'outcome.reverted',
       payload: { landedSha: merge, revertingSha: revertedAgain, supersedes: second.id },
     });
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ['indent', 0],
+  ['dedent', 1],
+] as const)('compares whitespace verbatim for a later %s', async (tip, count) => {
+  const local = await checkoutAt(tip);
+  try {
+    const { events, pushes, run, writes } = fixture(true, local);
+    pushes.length = 0;
+    events.length = 1;
+    Object.assign(events[0]!, { changedPaths: ['base'], payload: { landedSha: indented } });
+    await run();
+    expect(writes.size).toBe(count);
   } finally {
     await rm(local, { recursive: true, force: true });
   }
