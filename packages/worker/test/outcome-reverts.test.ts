@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { configService } from '@haive/shared';
 import { schema, type Database } from '@haive/database';
+import * as gitExec from '../src/repo/git-exec.js';
 import { sweepReverts, REVERT_LIMITS } from '../src/queues/outcome-reverts.js';
 
 const claim = vi.hoisted(() => vi.fn());
@@ -369,4 +370,34 @@ it.each([
   } finally {
     await rm(local, { recursive: true, force: true });
   }
+});
+
+it('shares a sweep between repositories and resumes an unfinished history on the next sweep', async () => {
+  const local = await checkoutAt(undone);
+  try {
+    const { events, pushes, writes, run } = fixture();
+    events.length = 1;
+    pushes.length = 1;
+    pushes[0]!.repositoryId = 'second';
+    pushes[0]!.storagePath = local;
+    await run(5, 2);
+    expect([...writes.values()].map((row) => row.taskId)).toEqual(['push']);
+    await run(5, 2);
+    expect([...writes.values()].map((row) => row.taskId)).toEqual(['push', 'pr']);
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
+});
+
+it('spends no history slots when the recorded revert is still the branch tip', async () => {
+  const { events, pushes, run, writes } = fixture();
+  events.length = 0;
+  pushes.length = 1;
+  await run();
+  expect(writes.size).toBe(1);
+  const calls = vi.spyOn(gitExec, 'gitRun');
+  await run();
+  expect(
+    calls.mock.calls.some(([, argv]) => argv.includes('rev-list') || argv.includes('diff-tree')),
+  ).toBe(false);
 });

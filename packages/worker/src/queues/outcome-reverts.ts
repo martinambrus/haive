@@ -209,10 +209,42 @@ async function patchId(git: Git, sha: string, reverse: boolean) {
   return patch;
 }
 
+interface HistoryCursor {
+  tip: string;
+  next: string;
+  pending: Set<string>;
+}
+
+// A restart can safely repeat a page. Only the database decides which outcome stands.
+const rotations = new WeakMap<Database, { start: number; cursors: Map<string, HistoryCursor> }>();
+
+async function currentObservations(db: Database, targets: Landing[]) {
+  const { taskEvents } = schema;
+  return db
+    .select({
+      id: taskEvents.id,
+      taskId: taskEvents.taskId,
+      eventType: taskEvents.eventType,
+      payload: taskEvents.payload,
+    })
+    .from(taskEvents)
+    .where(
+      and(
+        inArray(
+          taskEvents.taskId,
+          targets.map((target) => target.taskId),
+        ),
+        inArray(taskEvents.eventType, [TASK_OUTCOMES.reverted, TASK_OUTCOMES.reapplied]),
+        currentOutcomeSql(),
+      ),
+    );
+}
+
 async function scan(
   db: Database,
   repo: Checkout & { landings: Landing[] },
   budget: { left: number },
+  cursors: Map<string, HistoryCursor>,
   now: Date,
   signal: AbortSignal,
   gitLimits: typeof GIT_LIMITS,
@@ -236,15 +268,51 @@ async function scan(
       undefined,
       1,
     );
-    const ref = fullCommitSha(tracking.trim()) ?? 'refs/heads/' + branch;
+    const tip = fullCommitSha(
+      tracking.trim() ||
+        (await git(['rev-parse', '--verify', 'refs/heads/' + branch + '^{commit}'])).trim(),
+    );
+    if (!tip) {
+      log.debug({ repositoryId: repo.repositoryId }, 'Default branch has no readable tip');
+      return;
+    }
+    const observations = await currentObservations(db, targets);
+    const cursor = cursors.get(repo.repositoryId);
+    cursors.delete(repo.repositoryId);
+    // A changed tip can contain a more recent match. Only resume a proven
+    // unmatched suffix of the very same history and observation.
+    const resume = cursor?.tip === tip ? cursor : undefined;
+    const remaining = targets.flatMap((target) => {
+      const previous = observations.find(
+        (row) => row.taskId === target.taskId && row.payload?.landedSha === target.sha,
+      );
+      const boundary = previous
+        ? fullCommitSha(
+            previous.eventType === TASK_OUTCOMES.reverted
+              ? previous.payload?.revertingSha
+              : previous.payload?.reapplyingSha,
+          )
+        : target.sha;
+      if (!boundary) {
+        log.debug({ taskId: target.taskId }, 'Outcome has no readable history boundary');
+        return [];
+      }
+      const key = JSON.stringify([target.taskId, target.sha, previous?.id, target.paths]);
+      if (tip === boundary || (resume && !resume.pending.has(key))) return [];
+      return [{ target, previous, boundary, key }];
+    });
+    if (!remaining.length) return;
+    const boundaries = new Set(remaining.map((row) => row.boundary));
     const first = targets.reduce((min, row) => Math.min(min, row.at.getTime()), now.getTime());
     const history = await git([
       'rev-list',
       '--timestamp',
+      '--parents',
       '--first-parent',
       '--since=@' + Math.floor(first / 1000),
       '--max-count=' + budget.left,
-      ref,
+      resume?.next ?? tip,
+      ...(boundaries.size === 1 ? ['^' + remaining[0]!.boundary] : []),
       '--',
     ]);
     if (!history.trim()) return;
@@ -252,43 +320,28 @@ async function scan(
       .trim()
       .split('\n')
       .map((line) => {
-        const [stamp, sha] = line.split(' ');
-        return { sha: sha!, at: new Date(Number(stamp) * 1000) };
+        const [stamp, sha, parent] = line.split(' ');
+        return { sha: sha!, parent, at: new Date(Number(stamp) * 1000) };
       });
     budget.left -= commits.length;
     const { taskEvents } = schema;
-    const observations = await db
-      .select({
-        id: taskEvents.id,
-        taskId: taskEvents.taskId,
-        eventType: taskEvents.eventType,
-        payload: taskEvents.payload,
-      })
-      .from(taskEvents)
-      .where(
-        and(
-          inArray(
-            taskEvents.taskId,
-            targets.map((target) => target.taskId),
-          ),
-          inArray(taskEvents.eventType, [TASK_OUTCOMES.reverted, TASK_OUTCOMES.reapplied]),
-          currentOutcomeSql(),
-        ),
-      );
+    const pending = new Set<string>();
+    const next = fullCommitSha(commits.at(-1)?.parent);
     const patches = new Map<string, string | null>();
-    for (const target of targets) {
+    for (const { target, previous, boundary, key } of remaining) {
       if (signal.aborted) return;
       const { taskId, sha } = target;
       try {
-        const pos = commits.findIndex((c) => c.sha === sha);
+        const pos = commits.findIndex((c) => c.sha === boundary);
         if (pos === 0) continue;
         // A busy branch can put the landing behind the scan cap. Prove ancestry
         // before comparing the bounded suffix, even if the branch was rewritten.
         if (
           pos < 0 &&
-          (await git(['merge-base', sha, commits.at(-1)!.sha], undefined, 1)).trim() !== sha
+          (await git(['merge-base', boundary, commits.at(-1)!.sha], undefined, 1)).trim() !==
+            boundary
         ) {
-          log.debug({ taskId }, 'Landing is absent from fetched default branch history');
+          log.debug({ taskId }, 'Outcome boundary is absent from fetched default branch history');
           continue;
         }
         if (!(await coversTask(git, target))) {
@@ -312,16 +365,11 @@ async function scan(
           if (patch === inverse || patch === forward)
             last = { ...commit, reverted: patch === inverse };
         }
-        if (!last) continue;
-        const previous = observations.find(
-          (row) => row.taskId === taskId && row.payload?.landedSha === sha,
-        );
-        if (!previous && !last.reverted) continue;
-        if (
-          previous?.payload?.revertingSha === last.sha ||
-          previous?.payload?.reapplyingSha === last.sha
-        )
+        if (!last) {
+          if (pos < 0 && next && next !== boundary) pending.add(key);
           continue;
+        }
+        if (!previous && !last.reverted) continue;
         if (!(await taskOutcomesEnabled())) return;
         await db
           .insert(taskEvents)
@@ -344,6 +392,7 @@ async function scan(
         log.debug({ taskId, ...safeErrorDetails(error) }, 'Could not compare the landed patch');
       }
     }
+    if (pending.size && next) cursors.set(repo.repositoryId, { tip, next, pending });
   } finally {
     await dir.close();
   }
@@ -362,19 +411,29 @@ export async function sweepReverts(
     if (!(await getRedis().set('outcomes:revert-sweep', '1', 'EX', HOUR, 'NX'))) return;
     const since = new Date(now.getTime() - limits.days * 86_400_000);
     const groups = await recentLandings(db, since, now);
-    const budget = { left: limits.commits };
+    const rotation = rotations.get(db) ?? { start: 0, cursors: new Map<string, HistoryCursor>() };
+    rotations.set(db, rotation);
+    const active = new Set(groups.map((repo) => repo.repositoryId));
+    for (const id of rotation.cursors.keys()) if (!active.has(id)) rotation.cursors.delete(id);
+    let left = limits.commits;
     const signal = AbortSignal.timeout(gitLimits.sweepMs);
-    // Rotate the first repository so busy repositories cannot always take every slot.
-    for (let i = 0; i < groups.length && budget.left > 0 && !signal.aborted; i++) {
-      const repo = groups[(Math.floor(now.getTime() / (HOUR * 1000)) + i) % groups.length]!;
+    // Divide the remaining slots fairly. Rotate even if a slow repository
+    // exhausts the time budget or there are fewer slots than repositories.
+    const start = rotation.start;
+    for (let i = 0; i < groups.length && left > 0 && !signal.aborted; i++) {
+      const repo = groups[(start + i) % groups.length]!;
+      const quota = Math.ceil(left / (groups.length - i));
+      const budget = { left: quota };
+      rotation.start = (start + i + 1) % groups.length;
       try {
-        await scan(db, repo, budget, now, signal, gitLimits);
+        await scan(db, repo, budget, rotation.cursors, now, signal, gitLimits);
       } catch (error) {
         log.debug(
           { repositoryId: repo.repositoryId, ...safeErrorDetails(error) },
           'Could not read default branch history',
         );
       }
+      left -= quota - budget.left;
     }
   } catch (error) {
     log.warn(safeErrorDetails(error), 'Task revert sweep unavailable');
