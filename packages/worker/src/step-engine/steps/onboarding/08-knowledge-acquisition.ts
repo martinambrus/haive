@@ -2260,9 +2260,11 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
 
     const selected = new Set(values.selectedTopics ?? []);
     const chosen = entries.filter((e) => selected.has(e.id));
+    const isTickedReroute = (p: KbPlacement) =>
+      isGlobalRoutedPlacement(p) && rerouteSet.has(p.path);
     const hasCandidates =
       chosen.some((e) => !e.globalCheckFailed && isGlobalCandidate(e)) ||
-      placements.some((p) => isGlobalRoutedPlacement(p) && rerouteSet.has(p.path));
+      placements.some(isTickedReroute);
     // Take the source snapshot before even creating the KB or restoring a prior re-route.
     const { references, promotionFacets, scanFailed, failed } = await topicRouting(
       ctx,
@@ -2390,6 +2392,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       }
     }
 
+    // An earlier placement could overwrite a later re-route before we read it.
+    // Reserve each source until its local copy has actually been removed.
+    for (const p of placements) {
+      if (!isTickedReroute(p)) continue;
+      const src = existingByPath.get(existingKbKey(p.path));
+      if (src && !handledSrc.has(src.relPath)) takenDest.add(src.relPath);
+    }
+
     // 1b. Placements: move the (accurate) existing file verbatim to its slot, OR
     //     re-route a now-global file to the cross-repo KB and delete it locally.
     for (const p of placements) {
@@ -2399,11 +2409,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         continue;
       }
       if (handledSrc.has(src.relPath)) continue;
-      if (isGlobalRoutedPlacement(p) && rerouteSet.has(p.path)) {
+      if (isTickedReroute(p)) {
         if (scanFailed) {
           citationScanFailed = true;
           handledSrc.add(src.relPath);
-          takenDest.add(src.relPath);
           continue;
         }
         // Re-route candidate: a reusable house-standard file the user kept ticked.
@@ -2416,7 +2425,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           if (routed === null) throw new Error('unreadable, or reached through a link');
           content = routed;
         } catch (err) {
-          ctx.logger.warn({ err, path: p.path }, 'kb global re-route failed');
+          ctx.logger.warn(
+            { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+            'kb global re-route failed',
+          );
           continue;
         }
         const category = p.category
@@ -2430,7 +2442,6 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         if (refs === 'failed') {
           citationScanFailed = true;
           handledSrc.add(src.relPath);
-          takenDest.add(src.relPath);
           continue;
         }
         const { ownRef, symRef } = refs;
@@ -2463,6 +2474,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
                 await recordCommitBytes(ctx, `${KB_DIR}/${src.relPath}`, PERSON_EDITS, '08');
               }
               await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
+              takenDest.delete(src.relPath);
               removedPaths.push(`${KB_DIR}/${src.relPath}`);
               await recordKbWrites(ctx, { remove: [`${KB_DIR}/${src.relPath}`] });
               await recovery.confirmReroute(src.relPath, promo.id);
@@ -2473,7 +2485,6 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
                 source: 'global',
               });
             } else if (promo?.deduped) {
-              takenDest.add(src.relPath);
               // Topic already covered by another project — keep this repo's local
               // copy (no data loss) rather than moving it.
               ctx.logger.info(
@@ -2489,7 +2500,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           } catch (err) {
             ctx.signal?.throwIfAborted();
             rethrowIfGlobalKbTimeout(err);
-            ctx.logger.warn({ err, path: p.path }, 'kb global re-route failed');
+            ctx.logger.warn(
+              { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+              'kb global re-route failed',
+            );
           }
           continue;
         }
@@ -2528,6 +2542,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
         if (recovery.canDeleteLocal) {
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
+          if (isTickedReroute(p)) takenDest.delete(src.relPath);
           removedPaths.push(`${KB_DIR}/${src.relPath}`);
           await recordKbWrites(ctx, {
             remove: [`${KB_DIR}/${src.relPath}`],

@@ -168,6 +168,39 @@ describe('08 global entries and descriptions', () => {
     expect(await readFile(fallback, 'utf8')).toBe('# Existing SVG');
   });
 
+  it.each(['earlier placement', 'null promotion', 'failed body read'])(
+    'protects the ticked source from a competing placement (%s)',
+    async (reason) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      const kept = 'CODING_STANDARDS.md';
+      await writeFile(path.join(kb, kept), '# Original edits');
+      await writeFile(path.join(kb, 'other.md'), '# Other standards');
+      const placements = [
+        { path: kept, scope: 'global' },
+        { path: 'other.md', canonical: 'CODING_STANDARDS' },
+      ];
+      if (reason === 'earlier placement') {
+        placements.reverse();
+        vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+      } else if (reason === 'null promotion') {
+        h.promote.mockResolvedValueOnce(null);
+      } else {
+        const read = fsSafe.readTextNoFollow;
+        vi.spyOn(fsSafe, 'readTextNoFollow').mockImplementation(async (anchor, rel, opts) =>
+          rel === '.haive-data/knowledge_base/CODING_STANDARDS.md' ? null : read(anchor, rel, opts),
+        );
+      }
+
+      const out = await apply({ placements }, { rerouteGlobal: [kept] });
+
+      expect(h.promote).toHaveBeenCalledTimes(reason === 'null promotion' ? 1 : 0);
+      expect(await readFile(path.join(kb, kept), 'utf8')).toBe('# Original edits');
+      expect(await readFile(path.join(kb, 'other.md'), 'utf8')).toBe('# Other standards');
+      expect(out.removedPaths).toBeUndefined();
+    },
+  );
+
   it('keeps same-id topics in separate local categories and retains canonical names on scan failure', async () => {
     vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
     const out = await apply(
