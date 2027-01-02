@@ -178,7 +178,7 @@ Leftovers (parked audit): task end only logs an editor removal failure and still
 
 ### T1128 · FNF[task-ledger-redaction]: agent notes reach the task ledger without credential redaction (+1)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T15:29Z · item 1 in review; item 2 after T1122 P10(a) lands (same 08a lines) · kind: fix · found: T1122 P10(a) reviews 2027-01-02 · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T15:29Z · item 1 in review #2060; item 2 after T1122 P10(a) lands (same 08a lines) · kind: fix · found: T1122 P10(a) reviews 2027-01-02 · priority: P3
 
 1. `recordLedgerEntry` (`step-engine/task-ledger.ts` ~:73) scrubs worker paths but not credentials. The 08a tester's and fixer's `notes` (`08a-browser-verify.ts` ~:1443, ~:1523) and other steps' agent prose reach the ledger, and later prompts read the ledger. Redact with `redactCredentialText` at the one chokepoint, after checking the existing callers' tests. PRE-EXISTING, consequential.
 2. The 08a tester's `notes` are also stored unredacted in `output` (`08a-browser-verify.ts` ~:1699), which the task page's Apply panel shows. PRE-EXISTING, minor.
@@ -279,7 +279,7 @@ Requirements added to `aide2-harness-lessons` P8, built on the frozen input harn
 
 ### T1122 · verification-lessons P8-P10: learning provenance and occurrence bar, prune by use, a feature map
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T12:40Z · P8(a) merged #2059 202f4337a 14:07:36Z (install: `pnpm docker libs`, `pnpm docker migrate` (0275), restart api and worker); P8(b) and P9 wait on owner decisions (morning Q&A); P10 after P8 · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P8, P9, P10; lower priority, build in that order)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T12:40Z · P8(a) merged #2059 202f4337a 14:07:36Z (install: `pnpm docker libs`, `pnpm docker migrate` (0275), restart api and worker); P8(b) and P9 wait on owner decisions (morning Q&A); P10(a) tester step trace at gate 2 in review #2061; P10(b) feature map built and reviewed, PR after #2061 (same 08a lines) · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P8, P9, P10; lower priority, build in that order)
 
 P8: optional provenance fields on global-KB entries, step guidance and repo learnings, and an occurrence bar (two tasks or a detecting replay) for suggesting a house-rule promotion. P9: prune by use. P10: a feature map and richer 08a evidence. See the plan for each phase's verification and rollback.
 
