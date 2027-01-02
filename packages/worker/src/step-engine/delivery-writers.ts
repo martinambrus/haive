@@ -57,6 +57,8 @@ type WriterRow = {
   round: number;
   identity: {
     served?: string | null;
+    requested?: string | null;
+    billed?: string[];
     source?: string | null;
     match?: string | null;
   } | null;
