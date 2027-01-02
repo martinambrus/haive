@@ -195,9 +195,11 @@ Members (their text stays in the parent blocks): T674 item 13 (the updater's env
 
 ### T1093 · FNF[stats-lazy-tabs] · Statistics lazy tabs hide request failures behind Loading
 
-status: building · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T02:00Z · branch fix/t1093-stats-tab-failures, stacked on Parsimony P1 U3 (same file) · found: 2027-01-02T01:35Z by TASKS_01 (Parsimony P1 U3 build, read only) · kind: fix · priority: P3
+status: built and reviewed 2027-01-02 (no runtime defect; two test gaps closed) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T02:00Z · branch fix/t1093-stats-tab-failures, stacked on Parsimony P1 U3 (same file); PR opens after U3 merges · found: 2027-01-02T01:35Z by TASKS_01 (Parsimony P1 U3 build, read only) · kind: fix · priority: P3
 
 The statistics page's shared tab effect (`modules/statistics/src/web/stats-page.tsx` ~:502-530) fetches Reliability, Quality, Estimates, Plan, Time and Steps with `.catch(() => undefined)`, so a failed request leaves its tab on Loading with no message and no Retry until the filters change. PRE-EXISTING, minor. Fix direction: the files-read section's pattern (its own `failed` flag, Retry clearing it, reset on filter change; `stats-page.tsx` ~:376-377, ~:547-571, `components/files-read-section.tsx` ~:152-180), one commit per tab or one shared helper.
+
+Leftovers from the build review, PRE-EXISTING and minor, parked as lows (resume on a user report or a change in the same code): (a) a filter change can send the current tab's request twice when another tab had loaded data (the reset effect nulls that data, a dependency of the lazy effect; the first answer is ignored); (b) the Time tab's per-task card renders only with a summary, so a failed summary hides its failure line; (c) a failed summary or timeline request shows the error banner with no Retry (`stats-page.tsx` ~:486-508, ~:785); (d) the Tools tab formats a date with `Date` in render (~:1602; data loads client-side, so no hydration mismatch).
 
 ### T1092 · Parked audit bundle: upgrade failure reporting
 
