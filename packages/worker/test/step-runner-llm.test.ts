@@ -32,7 +32,11 @@ import {
 } from '../src/sandbox/cli-auth-errors.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Database } from '@haive/database';
-import { StepPrepareParkError, TaskCancelledError } from '@haive/shared/step';
+import {
+  PromptBudgetExceededError,
+  StepPrepareParkError,
+  TaskCancelledError,
+} from '@haive/shared/step';
 vi.mock('../src/step-engine/steps/workflow/_fix-test-store.js', () => ({
   beginFixTestCapture: vi.fn(async () => undefined),
   finishFixTestCapture: vi.fn(async () => undefined),
@@ -5905,12 +5909,31 @@ it.each(['implement', 'repair'] as const)(
   },
 );
 
-it.each(['deliver', 'miss', 'budget', 'enqueue'] as const)(
+it.each(['deliver', 'miss', 'budget', 'enqueue', 'repacked', 'overflow', 'coding'] as const)(
   'ordinary claim prompt with %s',
   async (scenario) => {
     const state = freshState();
     const step = baseStep();
     step.metadata.workflowType = 'workflow';
+    if (scenario === 'coding') {
+      step.metadata.id = '07-phase-2-implement';
+      state.taskStepRow.stepId = step.metadata.id;
+      const surface = vi.spyOn(mcp, 'resolveMcpSurface').mockImplementation(async (...args) => ({
+        ...mcp.emptyMcpSurface(),
+        claims: grantFor(args[5]),
+      }));
+      onTestFinished(() => {
+        surface.mockRestore();
+      });
+    }
+    if (scenario === 'overflow') {
+      // The base prompt fits. The notice alone exceeds the available input budget.
+      step.llm!.promptBudget = {
+        maxChars: 3000,
+        outputReserveChars: 100,
+        buildPrompt: step.llm!.buildPrompt,
+      };
+    }
     Object.assign(state.taskStepRow, {
       status: 'running',
       round: 0,
@@ -5918,7 +5941,7 @@ it.each(['deliver', 'miss', 'budget', 'enqueue'] as const)(
     });
     const text = renderClaimNotice({
       kind: 'rename',
-      paths: ['safe'],
+      paths: scenario === 'overflow' ? ['a', 'b', 'c'].map((c) => c.repeat(900)) : ['safe'],
       components: [],
       sameOwnerAtSend: true,
       summary:
@@ -5932,7 +5955,13 @@ it.each(['deliver', 'miss', 'budget', 'enqueue'] as const)(
     const release = vi.spyOn(inbox, 'returnUnstartedNotices').mockResolvedValue(undefined);
     if (scenario === 'miss')
       reserve.mockRejectedValueOnce(new inbox.ClaimReservationMiss(['event']));
+    const resolve = dispatchEngine.resolveTaskDispatch;
     const dispatch = vi.spyOn(dispatchEngine, 'resolveTaskDispatch');
+    if (scenario === 'repacked')
+      dispatch.mockImplementationOnce(async (...args) => ({
+        ...(await resolve(...args)),
+        effectivePrompt: 'Provider discarded the notice',
+      }));
     if (scenario === 'budget') dispatch.mockRejectedValueOnce(new PromptTooLargeError('test', 100));
     const enqueue = vi.fn(async (_payload: CliExecJobPayload) => {
       if (scenario === 'enqueue') throw new Error('queue down');
@@ -5957,7 +5986,7 @@ it.each(['deliver', 'miss', 'budget', 'enqueue'] as const)(
     });
     expect(result.status).toBe(scenario === 'enqueue' ? 'failed' : 'waiting_cli');
     expect(peek).toHaveBeenCalledOnce();
-    const delivered = scenario === 'deliver' || scenario === 'enqueue';
+    const delivered = scenario === 'deliver' || scenario === 'enqueue' || scenario === 'coding';
     expect(dispatch).toHaveBeenCalledTimes(delivered ? 1 : 2);
     expect(enqueue).toHaveBeenCalledOnce();
     const spec = JSON.stringify(enqueue.mock.calls[0]![0].spec);
@@ -5970,6 +5999,29 @@ it.each(['deliver', 'miss', 'budget', 'enqueue'] as const)(
     expect(state.inserts.filter((i) => i.table === 'cli_invocations')).toHaveLength(1);
     expect(JSON.stringify(state.taskStepRow)).not.toContain('PRIVATE');
     expect(JSON.stringify(state.taskEvents ?? [])).not.toContain('PRIVATE');
+    if (scenario === 'coding') {
+      expect(dispatch.mock.calls[0]![2].claimDispatch).toBeUndefined();
+      expect(prompt).not.toContain('haive-claims');
+      expect(spec).not.toContain('haive-claims');
+    }
+    if (scenario === 'overflow' || scenario === 'repacked') {
+      const first = dispatch.mock.calls[0]![2];
+      const retry = dispatch.mock.calls[1]![2];
+      expect(first.hasClaimNotices).toBe(true);
+      expect(retry.hasClaimNotices).toBeUndefined();
+      if (scenario === 'overflow')
+        await expect(dispatch.mock.results[0]!.value).rejects.toBeInstanceOf(
+          PromptBudgetExceededError,
+        );
+      expect(first.input).toMatchObject({ kind: 'prompt', prompt: expect.stringContaining(text) });
+      expect(retry.input).toMatchObject({
+        kind: 'prompt',
+        prompt: expect.stringContaining('prompt with detected='),
+      });
+      expect(prompt).toContain('prompt with detected=');
+      expect(reserve).not.toHaveBeenCalled();
+      expect(stored.claimContext).toBeFalsy();
+    }
     if (delivered) {
       expect(prompt).toContain(text);
       expect(stored.claimContext).toMatchObject({
