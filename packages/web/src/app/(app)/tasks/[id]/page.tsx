@@ -2325,7 +2325,15 @@ export default function TaskDetailPage() {
             <MarkdownView
               body={
                 pendingRestore.workspaceGone
-                  ? 'Database restore pending. The workspace is gone; choose Cancel to end the task and discard its live database.'
+                  ? (pendingRestore.rename
+                      ? 'Pre-rename database restore pending. The workspace is gone'
+                      : 'Database restore pending. The workspace is gone') +
+                    // An ended task has no Cancel, and cancelling does not settle the restore.
+                    (!menu.includes('cancel')
+                      ? '.'
+                      : pendingRestore.rename
+                        ? '; choose Discard rename restore, then Retry, or Cancel to end the task and discard its live database.'
+                        : '; choose Cancel to end the task and discard its live database.')
                   : pendingRestore.rename
                     ? 'Pre-rename database restore pending.'
                     : recovery?.canKeepLive
