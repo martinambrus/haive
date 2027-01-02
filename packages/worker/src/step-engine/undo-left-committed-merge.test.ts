@@ -1212,6 +1212,50 @@ describe('explicit undo of a cancel-left committed merge', () => {
       expect(f.settled()).toHaveLength(1);
     },
   );
+  it('retries hand-back at the root when the recorded base worktree is gone', async () => {
+    const f = await fixture(true);
+    f.payload.dir = worktreeDirPaths(f.dir, '', `${worktreeDirName('main')}--base`).worktreePath;
+    f.job.dir = f.payload.dir;
+    const handBack = vi
+      .spyOn(gitMerge, 'handBackAfterMove')
+      .mockRejectedValueOnce(new Error('hand-back interrupted'))
+      .mockResolvedValue(undefined);
+    await expect(f.run()).rejects.toThrow('hand-back interrupted');
+    expect(await git(f.dir, 'rev-parse', 'HEAD')).toBe(f.before);
+    expect(handBack).toHaveBeenCalledExactlyOnceWith(f.dir, f.after, true);
+    expect(leftCommittedMerges(f.events)[0]?.resyncOwed).toBe(true);
+    handBack.mockClear();
+
+    await f.run();
+    expect(handBack).toHaveBeenCalledExactlyOnceWith(f.dir, f.after, true);
+    expect(handBack.mock.invocationCallOrder[0]).toBeLessThan(h.sync.mock.invocationCallOrder[0]!);
+    expect(f.settled()).toHaveLength(1);
+    expect(leftCommittedMerges(f.events)[0]?.resyncOwed).toBe(false);
+  });
+  it('re-syncs without hand-back when Git still lists a deleted base worktree', async () => {
+    const f = await fixture(true);
+    await git(f.dir, 'switch', 'feature');
+    const linked = worktreeDirPaths(f.dir, '', `${worktreeDirName('main')}--base`).worktreePath;
+    await git(f.dir, 'worktree', 'add', linked, 'main');
+    f.payload.dir = linked;
+    f.job.dir = linked;
+    const handBack = vi
+      .spyOn(gitMerge, 'handBackAfterMove')
+      .mockRejectedValueOnce(new Error('hand-back interrupted'))
+      .mockResolvedValue(undefined);
+    await expect(f.run()).rejects.toThrow('hand-back interrupted');
+    expect(handBack).toHaveBeenCalledExactlyOnceWith(linked, f.after, true);
+    expect(leftCommittedMerges(f.events)[0]?.resyncOwed).toBe(true);
+    handBack.mockClear();
+
+    await rm(linked, { recursive: true });
+    expect(await gitWorkspace.worktreesHoldingBranch(f.dir, 'refs/heads/main')).toEqual([linked]);
+    await f.run();
+    expect(handBack).not.toHaveBeenCalled();
+    expect(h.sync).toHaveBeenCalledExactlyOnceWith(f.db, 'r', f.dir, 't');
+    expect(f.settled()).toHaveLength(1);
+    expect(leftCommittedMerges(f.events)[0]?.resyncOwed).toBe(false);
+  });
   it('retries projection recovery without resetting or settling again', async () => {
     const f = await fixture();
     h.synced = false;

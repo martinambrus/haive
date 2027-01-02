@@ -586,33 +586,20 @@ async function undoLeftMergeInMove(db: Database, payload: UndoLeftMergePayload):
         }
         // The repository row is the anchor; never promote the event's merge directory to one.
         let directoryReadable = false;
+        let mergeDirMissing = false;
         try {
           const rootStat = await lstatNoFollow(m.repoPath, '', { strict: true });
           const mergeStat = await lstatNoFollow(m.repoPath, relUnder(m.repoPath, dir), {
             strict: true,
           });
+          mergeDirMissing = mergeStat === null;
           directoryReadable =
-            rootStat?.kind === 'directory' && (!mergeStat || mergeStat.kind === 'directory');
+            rootStat?.kind === 'directory' && (mergeDirMissing || mergeStat?.kind === 'directory');
         } catch {
           // A link, escape or IO failure is unknown. None permits a ref write.
         }
         if (!directoryReadable) {
           await settle('refused', 'The recorded directory could not be read safely.');
-          return;
-        }
-        if (m.settled) {
-          // Settlement finalized the git move, but a crash may have skipped hand-back.
-          // Only hand back the checkout still at the Undo result; a switched/detached
-          // checkout or a later commit is unrelated. Its projections still need re-sync.
-          const symbolic = await gitRun(m.dir, ['symbolic-ref', '-q', 'HEAD']);
-          if (
-            symbolic.code === 0 &&
-            symbolic.stdout.trim() === `refs/heads/${m.landedOn}` &&
-            (await undoRevParse(m.dir, 'HEAD')) === m.baseShaBefore
-          )
-            movedCheckout = m.dir;
-          // Do not recreate a feature branch a person deleted after Undo.
-          needsSync = true;
           return;
         }
         {
@@ -628,7 +615,7 @@ async function undoLeftMergeInMove(db: Database, payload: UndoLeftMergePayload):
                 );
             }
           };
-          if (!(await validBranch(cwd, m.landedOn)) || !(await ownMerge(cwd, m))) {
+          if (!m.settled && (!(await validBranch(cwd, m.landedOn)) || !(await ownMerge(cwd, m)))) {
             await settle(
               'refused',
               "The recorded landing cannot be proved to be this task's own feature merge.",
@@ -642,6 +629,7 @@ async function undoLeftMergeInMove(db: Database, payload: UndoLeftMergePayload):
           const undoRef = `refs/haive/undo-left-merge/${taskId}/${baseShaAfter}`;
           // Git's update-ref does not protect a branch checked out in another worktree.
           const holders = await worktreesHoldingBranch(cwd, branch).catch((error: unknown) => {
+            if (m.settled) throw new Error('Cannot read worktrees while Undo recovery is pending');
             throw new UndoGitError(gitFailureReason('Cannot read the repository worktrees', error));
           });
           const transient = worktreeDirPaths(
@@ -649,17 +637,39 @@ async function undoLeftMergeInMove(db: Database, payload: UndoLeftMergePayload):
             '',
             `${worktreeDirName(m.landedOn)}--base`,
           ).worktreePath;
-          if (
+          const unexpectedHolder =
             holders.length > 1 ||
-            holders.some((p) => p !== cwd && (p !== m.dir || p !== transient))
-          ) {
+            holders.some((p) => p !== cwd && (p !== m.dir || p !== transient));
+          if (!m.settled && unexpectedHolder) {
             await settle(
               'refused',
               'The base branch is checked out in another worktree. Release that checkout before trying Undo again.',
             );
             return;
           }
-          movedCheckout = holders[0] ?? null;
+          movedCheckout = unexpectedHolder ? null : (holders[0] ?? null);
+          if (m.settled) {
+            // Settlement finalized the git move, but a crash may have skipped hand-back.
+            // The root may have held the branch even when the report names a base worktree.
+            // Only hand back the checkout still at the Undo result. A switched or detached
+            // checkout or a later commit is unrelated. Its projections still need re-sync.
+            // Git can still list a deleted worktree until its registration is pruned.
+            if (movedCheckout === dir && mergeDirMissing) movedCheckout = null;
+            if (movedCheckout) {
+              const symbolic = await gitRun(movedCheckout, ['symbolic-ref', '-q', 'HEAD']);
+              if (symbolic.code !== 0 && symbolic.code !== 1)
+                throw new Error('Cannot read checkout branch while Undo recovery is pending');
+              if (
+                symbolic.code !== 0 ||
+                symbolic.stdout.trim() !== branch ||
+                (await undoRevParse(movedCheckout, 'HEAD')) !== m.baseShaBefore
+              )
+                movedCheckout = null;
+            }
+            // Do not recreate a feature branch a person deleted after Undo.
+            needsSync = true;
+            return;
+          }
           const prior = await undoRevParse(cwd, undoRef);
           const tip = await undoRevParse(cwd, branch);
           if (tip !== m.baseShaAfter) {
