@@ -172,6 +172,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1096 · Parked audit bundle: installed upgrade configuration
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:01Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T674 item 40 (the in-app upgrade asks upstream for releases on a fork install), T674 item 39 (the Windows helper lacks the sh helper's subcommands, argument forwarding and database settings).
+
 ### T1095 · FNF[provider-usage-accounting] · provider usage totals and CLI-choice park accounting leftovers from the T1077 reviews
 
 status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T02:00Z · starts after #2011 (T1077) merges: items 1, 2 and 4 read the same events and totals #2011 changes, item 3 the same page as T1093 · kind: fix · found: T1077 reviews 1 and 2 (PR #2011), 2027-01-02, all PRE-EXISTING
@@ -4188,7 +4194,7 @@ From #1183 (bounded plan writers 11f/01f), reviews in `.claude/tmp/codex-run/PB5
 
 ### T674 · FNF[release-bundle-publish] · release bundle publish, read, swap and install lows, after #1180, #1181, #1185 and #1189 (+49)
 
-status: parked (items 16, 26, 27 and 34 resolved 2026-11-15 in #1197; the two-install check's forced verify rollback and crash recovery cases are still NOT RUN and owed after #1197; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1180 review 2026-11-14 · priority: P4 · items 12 and 17 taken in T1092 (parked audit) · items 13 and 46 taken in T1094 (parked audit)
+status: parked (items 16, 26, 27 and 34 resolved 2026-11-15 in #1197; the two-install check's forced verify rollback and crash recovery cases are still NOT RUN and owed after #1197; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1180 review 2026-11-14 · priority: P4 · items 12 and 17 taken in T1092 (parked audit) · items 13 and 46 taken in T1094 (parked audit) · items 39 and 40 taken in T1096 (parked audit)
 
 Review in `.claude/tmp/codex-run/RBP-S/review-1.md`; installer items in `IN6-S/review-{1,2,3}.md`.
 
