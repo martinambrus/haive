@@ -214,3 +214,17 @@ it('shows the observed card when there are no findings', async () => {
   await screen.findByText('No review findings were recorded in this window.');
   expect(screen.getByText('Observed gate signals')).toBeTruthy();
 });
+
+it('shows task outcomes beside verification when enabled, even without findings', async () => {
+  show(answer(0, 0));
+  await screen.findByText('Commit verification');
+  expect(screen.queryByText('Task outcomes')).toBeNull();
+  cleanup();
+  show({ ...answer(0, 0), outcomes: { merged: 7, closedUnmerged: 3, reverted: 1 } });
+  await screen.findByText('Task outcomes');
+  const tile = (name: string) =>
+    screen.getByText(name).parentElement?.nextElementSibling?.textContent;
+  expect(tile('PRs merged')).toBe('7');
+  expect(tile('PRs closed unmerged')).toBe('3');
+  expect(tile('Changes reverted')).toBe('1');
+});

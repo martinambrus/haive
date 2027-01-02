@@ -98,3 +98,13 @@ it('shows budget holds in Activity with readable copy and safe error evidence', 
   expect(activityEventLabel('future.event')).toBe('future.event');
   expect(activityEventLabel('toString')).toBe('toString');
 });
+
+it('keeps task outcomes out of Activity after collection is disabled', () => {
+  expect(
+    activityEvents([
+      { eventType: 'outcome.merged' },
+      { eventType: 'outcome.closed_unmerged' },
+      { eventType: 'outcome.reverted' },
+    ]),
+  ).toEqual([]);
+});

@@ -110,6 +110,7 @@ const GETS: Record<string, unknown> = {
   '/admin/config/usage-window': on,
   '/admin/config/usage-alert': { enabled: true, thresholdPct: 10 },
   '/admin/config/pr-workflow': on,
+  '/admin/config/task-outcomes': { enabled: false },
   '/admin/config/runtime-limits': {
     enabled: true,
     memoryMb: 0,
@@ -854,4 +855,19 @@ describe('admin page: Muse Code release boundary', () => {
     expect(findSwitch(view, /Muse Code availability/).props.checked).toBe(false);
     expect(textOf(view.tree())).toContain('save refused');
   });
+});
+
+it('keeps task outcomes off until the administrator opts in', async () => {
+  const view = await mount(on);
+  const control = findSwitch(view, /Task outcomes/);
+  expect(control.props.checked).toBe(false);
+  fire.check(control, true);
+  view.draw();
+  await view.flush();
+  expect(net.calls).toContainEqual({
+    method: 'PUT',
+    path: '/admin/config/task-outcomes',
+    body: { enabled: true },
+  });
+  expect(findSwitch(view, /Task outcomes/).props.checked).toBe(true);
 });

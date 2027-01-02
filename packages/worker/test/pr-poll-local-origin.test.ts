@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { configService, secretsService } from '@haive/shared';
+import { CONFIG_KEYS, configService, secretsService } from '@haive/shared';
 import { runPrPollTick } from '../src/queues/pr-poll-queue.js';
 const h = vi.hoisted(() => ({ resolve: vi.fn(), state: vi.fn(), info: vi.fn() }));
 vi.mock('@haive/shared', async (original) => {
@@ -29,9 +29,13 @@ function fixture(
     movedOn?: boolean;
     prUrl?: string | null;
     auto?: boolean;
+    outcomes?: boolean;
   } = {},
 ) {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+  vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+    key === CONFIG_KEYS.TASK_OUTCOMES_ENABLED && opts.outcomes ? 'true' : null,
+  );
   h.resolve.mockResolvedValue({ provider: 'github', host: 'github.com' });
   h.state.mockResolvedValue({ state: 'open' });
   const writes: Record<string, unknown>[] = [];
@@ -40,14 +44,20 @@ function fixture(
   const remoteUrl = 'https://github.com/acme/app.git';
   const db = {
     transaction: async (run: (tx: unknown) => Promise<unknown>) => {
+      committed = false;
       const result = await run(db);
       committed = true;
       return result;
     },
     insert: () => ({
-      values: async (event: Record<string, unknown>) => {
+      values: (event: Record<string, unknown>) => {
         expect(committed).toBe(false);
-        events.push(event);
+        if (!event.id) events.push(event);
+        return {
+          onConflictDoNothing: async () => {
+            if (!events.some((row) => row.id === event.id)) events.push(event);
+          },
+        };
       },
     }),
     query: {
@@ -257,3 +267,50 @@ it.each([
     expect(JSON.stringify(next.writes).includes(prefix)).toBe(false);
   },
 );
+
+it.each(['merged', 'closed'])(
+  'records the %s outcome once across a replay of the PR observation',
+  async (state) => {
+    const { db, events, writes } = fixture({ outcomes: true });
+    const sha = 'a'.repeat(40);
+    const mergedAt = new Date('2026-01-02T00:00:00Z');
+    h.state.mockResolvedValue({ state, mergedAt, mergeCommit: sha });
+    await runPrPollTick(db as never);
+    await runPrPollTick(db as never);
+    const outcomes = events.filter((row) => String(row.eventType).startsWith('outcome.'));
+    expect(outcomes).toEqual([
+      {
+        id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        taskId: 'task',
+        eventType: state === 'merged' ? 'outcome.merged' : 'outcome.closed_unmerged',
+        createdAt: state === 'merged' ? mergedAt : expect.any(Date),
+        payload: { version: 1, prNumber: '7', landedSha: state === 'merged' ? sha : null },
+      },
+    ]);
+    expect(writes.every((row) => row.prState === state)).toBe(true);
+    expect(h.state).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(['merged', 'closed'])(
+  'ignores a stale %s observation after the task moved on',
+  async (state) => {
+    const { db, events } = fixture({ outcomes: true, movedOn: true });
+    h.state.mockResolvedValue({ state });
+    await runPrPollTick(db as never);
+    expect(events).toEqual([]);
+  },
+);
+
+it('still records a merge when the forge has no commit or timestamp', async () => {
+  const { db, events } = fixture({ outcomes: true });
+  h.state.mockResolvedValue({ state: 'merged', mergedAt: null });
+  await runPrPollTick(db as never);
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      eventType: 'outcome.merged',
+      createdAt: expect.any(Date),
+      payload: { version: 1, prNumber: '7', landedSha: null },
+    }),
+  );
+});

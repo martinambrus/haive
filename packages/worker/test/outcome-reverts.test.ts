@@ -1,0 +1,234 @@
+import { drizzle } from 'drizzle-orm/pg-proxy';
+import { execFileSync } from 'node:child_process';
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { configService } from '@haive/shared';
+import { schema, type Database } from '@haive/database';
+import { sweepReverts, REVERT_LIMITS } from '../src/queues/outcome-reverts.js';
+
+const claim = vi.hoisted(() => vi.fn());
+vi.mock('../src/redis.js', () => ({ getRedis: () => ({ set: claim }) }));
+const day = 86_400_000;
+const start = Date.UTC(2026, 11, 1);
+const time = (n: number) => new Date(start + n * day);
+let root: string;
+let merge: string;
+let pushed: string;
+let reverted: string;
+let undone: string;
+let feature: string;
+
+beforeAll(async () => {
+  root = await mkdtemp(join(tmpdir(), 'outcomes-'));
+  let date = time(0);
+  const git = (...args: string[]) =>
+    execFileSync('git', args, {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_DATE: date.toISOString(),
+        GIT_COMMITTER_DATE: date.toISOString(),
+      },
+    }).trim();
+  git('init', '-q', '-b', 'trunk');
+  git('config', 'maintenance.auto', 'false');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'Test');
+  const add = async (file: string, message: string) => {
+    await writeFile(join(root, file), 'content\n');
+    git('add', file);
+    git('commit', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  await add('base', 'initial');
+  git('checkout', '-qb', 'side');
+  feature = await add('one', 'first');
+  await add('two', 'second');
+  git('checkout', '-q', 'trunk');
+  git('merge', '--no-ff', '-qm', 'landing', 'side');
+  merge = git('rev-parse', 'HEAD');
+  date = time(1);
+  pushed = await add('three', 'This reverts commit ' + merge);
+  date = time(2);
+  git('revert', '--no-commit', '-m', '1', merge);
+  git('commit', '-qm', 'different wording');
+  reverted = git('rev-parse', 'HEAD');
+  date = time(3);
+  git('rm', '-q', 'three');
+  git('commit', '-qm', 'remove file');
+  undone = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/trunk', undone);
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  git('checkout', '-q', 'side');
+});
+afterAll(async () => rm(root, { force: true, recursive: true }));
+afterEach(() => vi.restoreAllMocks());
+
+function fixture(enabled = true, storagePath = root, branch = 'side') {
+  vi.spyOn(configService, 'getFresh').mockResolvedValue(String(enabled));
+  claim.mockReset().mockResolvedValue('OK');
+  const repo = { repositoryId: 'repo', storagePath, localPath: null, branch };
+  const events = [
+    {
+      ...repo,
+      taskId: 'pr',
+      eventType: 'outcome.merged',
+      createdAt: time(0),
+      payload: { landedSha: merge },
+    },
+    {
+      ...repo,
+      taskId: 'side',
+      eventType: 'outcome.merged',
+      createdAt: time(0),
+      payload: { landedSha: feature },
+    },
+    {
+      ...repo,
+      taskId: 'unknown',
+      eventType: 'outcome.merged',
+      createdAt: time(0),
+      payload: { landedSha: null },
+    },
+  ];
+  const pushes = [
+    {
+      ...repo,
+      taskId: 'push',
+      stepId: '11a-gate-4-push',
+      endedAt: time(1),
+      commitSha: pushed,
+      output: { pushed: true, branch: 'trunk' },
+    },
+    {
+      ...repo,
+      taskId: 'other',
+      stepId: '11a-gate-4-push',
+      endedAt: time(1),
+      commitSha: pushed,
+      output: { pushed: true, branch: 'side' },
+    },
+  ];
+  const writes = new Map<string, typeof schema.taskEvents.$inferInsert>();
+  const select = vi.fn(() => {
+    let source: unknown;
+    const chain = {
+      from: (table: unknown) => {
+        source = table;
+        return chain;
+      },
+      innerJoin: () => chain,
+      leftJoin: () => chain,
+      where: async () => (source === schema.taskEvents ? events : pushes),
+    };
+    return chain;
+  });
+  const db = {
+    select,
+    insert: () => ({
+      values: (event: typeof schema.taskEvents.$inferInsert) => ({
+        onConflictDoNothing: () => writes.set(event.id!, event),
+      }),
+    }),
+  } as unknown as Database;
+  const run = (days = 5, commits = 5) => sweepReverts(db, time(3), { days, commits });
+  return { run, writes, select, events, pushes };
+}
+
+it('matches only first-parent inverse patches on the fetched default branch, regardless of subject', async () => {
+  const { run, writes } = fixture();
+  await run();
+  await run();
+  expect([...writes.values()]).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        taskId: 'pr',
+        eventType: 'outcome.reverted',
+        createdAt: time(2),
+        payload: { version: 1, landedSha: merge, revertingSha: reverted },
+      }),
+      expect.objectContaining({
+        taskId: 'push',
+        eventType: 'outcome.reverted',
+        createdAt: time(3),
+        payload: { version: 1, landedSha: pushed, revertingSha: undone },
+      }),
+    ]),
+  );
+  expect(writes.size).toBe(2);
+});
+
+it('bounds eligible landings and later commits and claims an hour across restarts', async () => {
+  expect(REVERT_LIMITS).toEqual({ days: 30, commits: 200 });
+  const { run, writes, select } = fixture();
+  await run(1);
+  expect(writes.size).toBe(0);
+  await run(5, 1);
+  expect([...writes.values()].map((row) => row.taskId)).toEqual(['push']);
+  expect(claim).toHaveBeenCalledWith(expect.any(String), '1', 'EX', 3600, 'NX');
+  claim.mockResolvedValue(null);
+  select.mockClear();
+  await run();
+  expect(select).not.toHaveBeenCalled();
+});
+
+it('does no sweep work with the switch off', async () => {
+  const { run, writes, select } = fixture(false);
+  await run();
+  expect(claim).not.toHaveBeenCalled();
+  expect(select).not.toHaveBeenCalled();
+  expect(writes.size).toBe(0);
+});
+
+it('checks the configured branch after a local refresh without remote tracking refs', async () => {
+  const local = await mkdtemp(join(tmpdir(), 'local-outcomes-'));
+  try {
+    await cp(root, local, { recursive: true });
+    await rm(join(local, '.git/refs/remotes'), { recursive: true });
+    const { run, writes, pushes, events } = fixture(true, local, 'trunk');
+    Object.assign(pushes[0]!, {
+      stepId: '99-run-app-ready',
+      commitSha: null,
+      detectedBranch: 'trunk',
+      output: { committed: true, pushed: true, commitSha: pushed },
+    });
+    Object.assign(events[0]!, {
+      eventType: 'merge.landed',
+      payload: {
+        landedAt: time(0).toISOString(),
+        landedOn: 'trunk',
+        repoPath: local,
+        dir: local,
+        baseShaBefore: 'a'.repeat(40),
+        baseShaAfter: merge,
+        mergeStage: 'feature',
+      },
+    });
+    await run();
+    expect([...writes.values()].map((row) => row.taskId).sort()).toEqual(['pr', 'push']);
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
+});
+
+it('requires a recorded push for local landings, even when the task has a commit SHA', async () => {
+  fixture();
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const db = drizzle(async (sql, params) => {
+    queries.push({ sql, params });
+    return { rows: [] };
+  });
+  await sweepReverts(db as unknown as Database, time(3));
+  expect(queries).toHaveLength(2);
+  expect(queries[0]!.params).toEqual(
+    expect.arrayContaining(['outcome.merged', 'merge.landed', '12-worktree-cleanup']),
+  );
+  expect(queries[0]!.sql).toContain(`"merge_resolve_state"->'pushed' = 'true'::jsonb`);
+  expect(queries[1]!.params).toEqual(
+    expect.arrayContaining(['done', '11a-gate-4-push', '99-run-app-ready']),
+  );
+  expect(queries[1]!.sql).toContain(`"output"->'pushed' = 'true'::jsonb`);
+});
