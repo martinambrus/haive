@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { taskScratchSubpath } from '@haive/shared';
-import { resolveWorkspaceRoot } from './_helpers.js';
+import { resolveWorkspaceRoot, taskWorkspaceGone } from './_helpers.js';
 
 type Db = Parameters<typeof resolveWorkspaceRoot>[0];
 
@@ -211,5 +211,18 @@ describe('resolveWorkspaceRoot', () => {
   it('refuses a task with no workspace at all', async () => {
     const db = fakeDb(task({ repositoryId: null }), null);
     await expect(resolveWorkspaceRoot(db, TASK, USER)).rejects.toThrow(/no resolvable workspace/i);
+  });
+  it('proves missing output-only and branch-only paths, but refuses symlink proof', async () => {
+    const worktree = path.join(repo, '.haive/worktrees/wt');
+    const db = fakeDb(task({}), { localPath: repo }, [
+      { status: 'done', output: { mode: 'worktree', worktreePath: worktree } },
+    ]);
+    expect(await taskWorkspaceGone(db, TASK, USER)).toBe(true);
+    const branchDb = fakeDb(task({ worktreeBranch: 'wt' }), { localPath: repo });
+    expect(await taskWorkspaceGone(branchDb, TASK, USER)).toBe(true);
+    await mkdir(path.dirname(worktree), { recursive: true });
+    await symlink(path.join(repo, 'absent'), worktree);
+    expect(await taskWorkspaceGone(db, TASK, USER)).toBe(false);
+    expect(await taskWorkspaceGone(branchDb, TASK, USER)).toBe(false);
   });
 });
