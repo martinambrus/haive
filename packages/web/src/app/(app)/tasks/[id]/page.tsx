@@ -1671,6 +1671,7 @@ export default function TaskDetailPage() {
     if (!confirm(label)) return;
     setStepActionBusy(step.stepId);
     setStepActionError(null);
+    setActionError(null);
     setActionNotice(null);
     try {
       const result = await api.post<StepActionResponse>(
@@ -1718,6 +1719,7 @@ export default function TaskDetailPage() {
     setPendingLoginRetry(null);
     setStepActionBusy(step.stepId);
     setStepActionError(null);
+    setActionError(null);
     setActionNotice(null);
     try {
       const result = await api.post<StepActionResponse>(
