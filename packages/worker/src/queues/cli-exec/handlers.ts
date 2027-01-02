@@ -814,7 +814,7 @@ async function runCliExecJob(
     // A queued spec may predate an auth-mode edit; apply the current row's key boundary too.
     if (row.cliProvider && (payload.kind === 'cli' || payload.kind === 'agent_mining')) {
       const spec = payload.spec as CliCommandSpec;
-      spec.env = providerCredentialEnv(row.cliProvider, spec.env);
+      spec.env = providerCredentialEnv(row.cliProvider, spec.env ?? {});
       if (row.cliProvider.name === 'muse-code') {
         const separator = spec.args.indexOf('--');
         if (
