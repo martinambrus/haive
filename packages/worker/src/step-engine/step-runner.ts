@@ -275,6 +275,30 @@ import { augmentPromptWithLearnedGuidance, pendingGuidance } from './guidance-co
 import { writeStepContextUsage } from './step-context-usage.js';
 import { literal } from './markdown-literal.js';
 
+export function receivesClaimNotices(step: StepDefinition): boolean {
+  const id = step.metadata.id;
+  return (
+    step.metadata.workflowType === 'workflow' &&
+    !!step.llm &&
+    !MODEL_HEALTH_STEP_IDS.includes(id) &&
+    !step.dagExecute &&
+    !step.mergeResolve &&
+    !step.llm.disableTools &&
+    step.llm.toolProfile !== 'none' &&
+    // Classifiers, recaps and plan or learning writers must leave the notice for a working agent.
+    ![
+      '00-triage',
+      '00b-estimate',
+      '06-run-config',
+      '10-gate-3-commit',
+      '11-phase-8-learning',
+      '13-pr-wait',
+    ].includes(id) &&
+    !id.startsWith('01f') &&
+    !id.startsWith('11f')
+  );
+}
+
 const isPromptStep = (stepDef: StepDefinition): boolean =>
   parseStepId(stepDef.metadata.id)?.kind === 'custom';
 
@@ -1349,14 +1373,10 @@ async function resolveLlmPhase(
   const worktreeRel = llmSpec.worktreeRel?.({ detected, formValues: formValues ?? {} });
   const plainPrompt = prompt;
   const eligible =
-    stepDef.metadata.workflowType === 'workflow' &&
     params.epoch != null &&
     !params.capturePreparedDispatch &&
     !params.claimIntegrationSync &&
-    !MODEL_HEALTH_STEP_IDS.includes(current.stepId) &&
-    !stepDef.dagExecute &&
-    !stepDef.mergeResolve &&
-    !['00-triage', '00b-estimate', '13-pr-wait'].includes(current.stepId);
+    receivesClaimNotices(stepDef);
   let entries = eligible ? await peekClaimInbox(db, params.taskId) : [];
   let plan, invRow, budget;
   let mode: 'cli' | 'subagent_emulated', payloadKind: CliExecInvocationKind;
