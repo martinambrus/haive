@@ -213,6 +213,7 @@ function cases(lang, installs) {
       COMPOSE_PROJECT_NAME: 'other_project',
       COMPOSE_ENV_FILES: 'other.env',
       COMPOSE_DISABLE_ENV_FILE: '1',
+      HAIVE_REPO: 'other/fork',
       HAIVE_API_IMAGE: 'other/api',
       POSTGRES_USER: 'other_user',
       DOCKER_CONFIG: '/other/config',
@@ -225,6 +226,7 @@ function cases(lang, installs) {
       const run = candidate([command], {
         HAIVE_INSTALL_ID: assigned ? '"local" # id' : undefined,
         COMPOSE_PROJECT_NAME: assigned ? "'local_project'" : undefined,
+        HAIVE_REPO: assigned ? 'local/fork' : undefined,
       });
       add(
         `management: ${lang} ${key}: ${command} isolates the Compose project and install id`,
@@ -235,6 +237,7 @@ function cases(lang, installs) {
           assert.equal(call.argv[0], 'compose');
           assert.equal(call.env.HAIVE_INSTALL_ID, assigned ? 'local' : undefined);
           assert.equal(call.env.COMPOSE_PROJECT_NAME, assigned ? 'local_project' : undefined);
+          assert.equal(call.env.HAIVE_REPO, assigned ? 'local/fork' : undefined);
           assert.equal(call.env.COMPOSE_ENV_FILES, undefined);
           assert.equal(call.env.COMPOSE_DISABLE_ENV_FILE, undefined);
           if (ps1) assert.ok(result.restored);
@@ -477,7 +480,20 @@ function cases(lang, installs) {
       add(
         `D1: ${publicLabel}: HAIVE_REPO=${slug} does not affect ${title}`,
         withRepo([`HAIVE_REPO=${slug}`], args),
-        equivalent,
+        // Compose read HAIVE_REPO from .env before; the helper now passes that same value so an
+        // exported one cannot replace it.
+        ([legacy, candidate]) =>
+          equivalent([
+            {
+              ...legacy,
+              calls: legacy.calls.map((call) =>
+                call.tool === 'docker' && call.argv[0] === 'compose'
+                  ? { ...call, env: { ...call.env, HAIVE_REPO: slug } }
+                  : call,
+              ),
+            },
+            candidate,
+          ]),
       );
   for (const slug of ['acme/fork', 'a/b/c'])
     add(

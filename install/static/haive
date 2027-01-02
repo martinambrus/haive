@@ -104,7 +104,7 @@ fi
 dc() {
   # Compose prefers the caller's exports to .env, which could target a different install.
   unset COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE
-  for key in HAIVE_INSTALL_ID COMPOSE_PROJECT_NAME; do
+  for key in HAIVE_INSTALL_ID COMPOSE_PROJECT_NAME HAIVE_REPO; do
     if env_get "$key"; then export "$key=$value"; else unset "$key"; fi
   done
   if [ -n "$overlay" ]; then

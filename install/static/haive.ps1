@@ -111,7 +111,7 @@ function Invoke-Compose {
       $settings[$name] = Read-Value $installEnv $name
     }
   }
-  foreach ($name in 'HAIVE_INSTALL_ID', 'COMPOSE_PROJECT_NAME') {
+  foreach ($name in 'HAIVE_INSTALL_ID', 'COMPOSE_PROJECT_NAME', 'HAIVE_REPO') {
     $settings[$name] = Read-Value $installEnv $name
   }
   $settings['COMPOSE_ENV_FILES'] = $null
