@@ -10,10 +10,14 @@ import type { StepContext } from '../../step-definition.js';
 import { failGit } from '../../../../test/support/fake-git.js';
 import { killGit, type KilledGit } from '../../../../test/support/kill-git.js';
 
-const step12 = vi.hoisted(() => ({ credentialId: null as string | null }));
+const step12 = vi.hoisted(() => ({
+  credentialId: null as string | null,
+  originUrl: null as string | null,
+}));
 vi.mock('./_helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_helpers.js')>()),
   loadPreviousStepOutput: async () => ({
+    detect: { originUrl: step12.originUrl },
     output: {
       pushRequested: true,
       pushCredentialId: step12.credentialId,
@@ -66,6 +70,7 @@ async function addBareOrigin(dir: string): Promise<string> {
   const bare = await mkTmp('onb-push-bare-');
   await git(bare, ['init', '--bare', '-b', 'main']);
   const url = httpOrigin(bare);
+  step12.originUrl = url;
   await git(dir, ['remote', 'add', 'origin', url]);
   await git(dir, ['push', 'origin', 'main']);
   return url;
@@ -165,6 +170,7 @@ describe('13-onboarding-push detect', () => {
     const dir = await makeRepo();
     const bare = await mkTmp('new-origin-');
     await git(bare, ['init', '--bare', '-b', 'main']);
+    step12.originUrl = httpOrigin(bare);
     await git(dir, ['remote', 'add', 'origin', httpOrigin(bare)]);
     await git(dir, ['switch', '-c', 'other']);
     await git(dir, ['commit', '--allow-empty', '-m', 'unrelated work']);

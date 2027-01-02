@@ -9,7 +9,7 @@ import {
 } from '@haive/shared/project-state';
 import { skillTargetDirs } from '@haive/shared/project-state';
 import { isRtkChoiceRecorded } from '@haive/shared/project-state';
-import { redactGitUrl } from '@haive/shared/schemas';
+import { pushOriginNote, pushDestination } from '../../push-preview.js';
 import {
   RESOURCE_LIMITS,
   decodeUtf8Strict,
@@ -45,8 +45,8 @@ import { toolingUnitOf, withoutMachineLocalTooling } from '@haive/shared/project
 import type { StepDefinition, StepContext } from '../../step-definition.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import {
-  originSnapshot,
-  type OriginSnapshot,
+  pushOriginSnapshot,
+  type PushOriginSnapshot,
   GIT_MAX_BUFFER,
   savedTaskRemote,
 } from '../../../repo/git-push.js';
@@ -330,7 +330,7 @@ const FALLBACK_GIT_IDENTITY = {
   GIT_COMMITTER_EMAIL: 'haive@local',
 };
 
-interface PostOnboardingDetect extends OriginSnapshot {
+interface PostOnboardingDetect extends PushOriginSnapshot {
   /** False for an uploaded / in-place repo that carries no git history. The commit
    *  path then runs `git init` first — without it `git add` fails with
    *  "fatal: not a git repository" and the whole step dies. */
@@ -1037,11 +1037,11 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     // mirror below still have to be written. The commit path re-checks and throws.
     const hasGit = (await gitWorkspaceStatus(ctx.repoPath)) === 'ok';
     let hasOrigin = false;
-    let origin: OriginSnapshot = { originUrl: null };
+    let origin: PushOriginSnapshot = { originUrl: null };
     let originError: string | null = null;
     if (hasGit) {
       try {
-        origin = await originSnapshot(ctx.repoPath, await savedTaskRemote(ctx));
+        origin = await pushOriginSnapshot(ctx.repoPath, await savedTaskRemote(ctx));
         hasOrigin = origin.originUrl !== null;
       } catch (err) {
         originError = safeErrorMessage(err);
@@ -1145,10 +1145,11 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
           ? detected.boundCredentialId
           : '';
       fields.push(
+        ...pushOriginNote(detected),
         {
           type: 'checkbox',
           id: 'pushToOrigin',
-          label: `Push to origin (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'}) after committing`,
+          label: `Push to origin${pushDestination(detected)} after committing`,
           default: false,
           visibleWhen: { field: 'commit', equals: true },
         },
