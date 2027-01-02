@@ -51,8 +51,17 @@ describe('delivery authors', () => {
       expect.objectContaining({ invocationId: 'superseded', served: 'm1' }),
     ]);
   });
-  it('null served model remains not recorded', () => {
-    expect(snapshotWriters([run('a', null)]).attribution).toBe('not_recorded');
+  it('null served model remains not recorded, even with requested and billed identities', () => {
+    const identity = {
+      served: null,
+      requested: 'asked-model',
+      billed: ['billed-model'],
+      source: 'stream-json',
+      match: 'exact',
+    };
+    const result = snapshotWriters([{ ...run('a', null), identity }]);
+    expect(result.attribution).toBe('not_recorded');
+    expect(result.writers[0]!.served).toBeNull();
   });
   it('counts DAG repair coders and merge fixers as authors', () => {
     expect(
