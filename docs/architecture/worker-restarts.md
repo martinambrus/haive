@@ -1370,6 +1370,7 @@ and refunds the conflict attempt before dispatching again under the ordinary
 retry/auto-resolve policy. Mining and recap retain their own release handlers.
 The DAG keeps its issue, agent and replanner links so recovery can identify the
 superseded attempt. An enqueue failure leaves sibling reservations alone.
+The [claim prompt recovery pass](cross-task-claims.md#slice-4-announcements-prompt-delivery) runs at boot, every minute and before selection, preserving live reservations and allowing one replay after an ambiguous launch.
 
 ## Task scratch cleanup
 

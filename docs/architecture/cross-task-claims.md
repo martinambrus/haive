@@ -561,6 +561,31 @@ no recipients. Eight publications per sending task include zero matches. An exac
 returns the same acceptance without spending another slot, even after summary scrubbing.
 Excess calls get 429. No announcement reaches an agent by prompt or steer.
 
+## Slice 4 announcements (prompt delivery)
+
+The overview and publication section describe PR 3. In PR 4a admission commits the channel as
+`prompt_pending`, so a publisher crash needs no second call. The receiver's next fresh
+ordinary workflow prompt takes up to four whole notices in address order, 8 KiB including
+separators. The 4 KiB per notice includes the fixed legend and fence. Only the original
+matched subjects still in scope are eligible. Both tasks must still share the original
+owner for the summary to appear.
+
+After template identity extraction, the runner adds the notices before provider packing.
+A budget refusal retries without them. The owned invocation insert reserves the addresses,
+stores the prompt and stamps the ordered ids, digest and inbound exposure in `claim_context`.
+A lost address rolls back the insert and the runner rebuilds without it. A receiving run
+cannot announce. Pickup and launch check the projection and both fresh switches again.
+A stale queued prompt is superseded and rebuilt. An outage defers delivery and a confirmed
+disable retires unsent notices.
+
+Codex turn acceptance, a successful prompt write to stdin, or a provider response or
+successful completion for argv records `prompted`. That proves handoff only. Recovery
+runs before selection, at boot and every minute, up to 100 addresses per pass. It repairs
+legacy `pending` rows, leaves live runs alone and returns pre-launch failures without
+spending a replay. A crash after launch without evidence gets one replay, then
+`uncertain`. A receiver ending or changing tenure closes pending work without retargeting.
+No steer, fan-out, DAG, Retry with AI or retention work runs through this path.
+
 ## Rollback
 
 Switch the kill switch off to stop every read and write, except a pending landing hand-back
