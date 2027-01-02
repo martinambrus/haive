@@ -8571,12 +8571,21 @@ describe('cleanup preset push intent', () => {
         expect(validated.data).not.toHaveProperty('pushBase');
         const result = await mergeThenApply(parent, detected, validated.data);
         if (pushBase === true) {
-          const ticked = await mergeThenApply(parent, detected, {
-            action: 'merge_remove',
-            pushBase: true,
-            squashMerge: false,
-          });
-          expect(result.merge).toEqual(ticked.merge);
+          const fresh = await setupWorktree();
+          try {
+            await git(fresh.parent, ['remote', 'add', 'origin', 'git://example.test/repo.git']);
+            const freshDetected = await worktreeCleanupStep.detect!(
+              detectCtx(fresh.parent, fresh.wt),
+            );
+            const ticked = await mergeThenApply(fresh.parent, freshDetected, {
+              action: 'merge_remove',
+              pushBase: true,
+              squashMerge: false,
+            });
+            expect(result.merge).toEqual(ticked.merge);
+          } finally {
+            await rm(fresh.parent, { recursive: true, force: true });
+          }
           expect(result.merge).toMatchObject({
             resolved: false,
             result: { status: 'failed', error: expect.stringContaining(detected.originError!) },
@@ -8680,7 +8689,8 @@ describe('cleanup preset intent admission and Retry', () => {
     { action: 'merge_remove', pushBase: 'true' },
     { action: 'keep', pushBase: true },
     { pushBase: true },
-  ])('does not infer push intent from an unrelated or nonboolean preset: %j', async (preset) => {
+    { action: 'merge_remove', pushBase: true },
+  ])('admits only an explicit merge push preset on a refused origin: %j', async (preset) => {
     const { parent, wt } = await setupWorktree();
     try {
       const ctx = detectCtx(parent, wt);
@@ -8690,7 +8700,12 @@ describe('cleanup preset intent admission and Retry', () => {
         description: '',
         preAnswers: preset ? { '12-worktree-cleanup': preset } : null,
       })) as never;
-      expect((await worktreeCleanupStep.detect!(ctx)).presetPushRequested).toBe(false);
+      await git(parent, ['remote', 'add', 'origin', 'git://example.test/repo.git']);
+      const detected = await worktreeCleanupStep.detect!(ctx);
+      expect(detected.originError).toBeTruthy();
+      expect(detected.presetPushRequested).toBe(
+        preset?.action === 'merge_remove' && preset.pushBase === true,
+      );
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
@@ -8743,6 +8758,113 @@ describe('cleanup preset intent admission and Retry', () => {
       expect(h.getState()).toMatchObject({ phase: 'done', merged: true, pushed: true });
       expect(await revOf(parent, 'main')).toBe(tip);
       expect(await gitCode(bare, ['show', 'main:feature.txt'])).toBe(0);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+});
+
+describe('cleanup preset respects the shown push choice', () => {
+  beforeEach(() => {
+    vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  });
+
+  function presetCtx(parent: string, wt: string, state: MergeResolveState | null = null) {
+    const ctx = detectCtx(parent, wt, 'main', state);
+    ctx.db.query.tasks.findFirst = vi.fn(async () => ({
+      repositoryId: null,
+      title: 'Task',
+      description: '',
+      preAnswers: { '12-worktree-cleanup': { action: 'merge_remove', pushBase: true } },
+    })) as never;
+    return ctx;
+  }
+
+  it.each([false, true])(
+    'finishes without pushing when declined (no origin: %s)',
+    async (noOrigin) => {
+      const { parent, wt } = await setupWorktree();
+      const bare = noOrigin ? null : await pushParentMainToOrigin(parent);
+      try {
+        const ctx = presetCtx(parent, wt);
+        const detected = await worktreeCleanupStep.detect!(ctx);
+        expect(detected.originError).toBeNull();
+        const form = formOf(ctx, detected);
+        expect(form.fields.some((f) => f.id === 'pushBase')).toBe(!noOrigin);
+        const validated = validateFormValues(form, {
+          action: 'merge_remove',
+          pushBase: false,
+          squashMerge: false,
+        });
+        if (!validated.success) throw new Error('validation failed');
+        const result = await mergeThenApply(parent, detected, validated.data);
+        expect(result.merge.resolved).toBe(true);
+        expect(result.state).toMatchObject({
+          phase: 'done',
+          merged: true,
+          pushed: false,
+          pushAfterMerge: false,
+        });
+        expect(result.applyOut).toMatchObject({ merged: true, removed: true });
+        expect(fetchProbe.pushes).toHaveLength(0);
+        if (bare) expect(await gitCode(bare, ['show', 'main:feature.txt'])).not.toBe(0);
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+        if (bare) await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+  );
+
+  it('lets Retry decline a failed push and records the skipped warning', async () => {
+    const { parent, wt } = await setupWorktree();
+    const bare = await pushParentMainToOrigin(parent);
+    try {
+      const h = makeDb();
+      const ctx = presetCtx(parent, wt);
+      const detected = await worktreeCleanupStep.detect!(ctx);
+      const values = { action: 'merge_remove', pushBase: true, squashMerge: false };
+      // A transport failure after the merge lands is the Retry starting point.
+      const push = vi.spyOn(gitPush, 'pushBranch').mockRejectedValueOnce(new Error('push refused'));
+      const failed = await resolveMergePhase(
+        h.db as never,
+        step,
+        mkCurrent(detected, values),
+        mkCtx(parent, h.db),
+        mkParams(h.db),
+      );
+      expect(failed).toMatchObject({ resolved: false, result: { status: 'failed' } });
+      expect(push).toHaveBeenCalledTimes(1);
+      const tip = await revOf(parent, 'main');
+      expect(h.getState()).toMatchObject({ phase: 'pushing', merged: true, pushed: false });
+      const retryCtx = presetCtx(parent, wt, h.getState());
+      const retryDetected = await worktreeCleanupStep.detect!(retryCtx);
+      const form = formOf(retryCtx, retryDetected);
+      expect(form.fields.some((f) => f.id === 'pushBase')).toBe(true);
+      const validated = validateFormValues(form, { ...values, pushBase: false });
+      if (!validated.success) throw new Error('validation failed');
+      const retry = await resolveMergePhase(
+        h.db as never,
+        step,
+        mkCurrent(retryDetected, validated.data, h.getState()),
+        mkCtx(parent, h.db),
+        mkParams(h.db),
+      );
+      expect(retry.resolved).toBe(true);
+      const out = await worktreeCleanupStep.apply(
+        mkCtx(parent, h.db),
+        applyArgs(retryDetected, validated.data),
+      );
+      expect(out).toMatchObject({ merged: true, pushed: false });
+      expect(h.getState()).toMatchObject({
+        phase: 'done',
+        merged: true,
+        pushed: false,
+        pushAfterMerge: false,
+      });
+      expect(h.getWarning()).toContain('Push to origin skipped.');
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(await revOf(parent, 'main')).toBe(tip);
     } finally {
       await rm(parent, { recursive: true, force: true });
       await rm(bare, { recursive: true, force: true, maxRetries: 5 });

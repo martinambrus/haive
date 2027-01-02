@@ -403,7 +403,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         prWorkflowAvailable: false,
         taskTitle,
         taskDescription,
-        presetPushRequested,
+        presetPushRequested: false,
       };
     }
     const mode =
@@ -562,7 +562,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       ...(prCredentialIds ? { prCredentialIds } : {}),
       taskTitle,
       taskDescription,
-      presetPushRequested,
+      presetPushRequested: originError !== null && presetPushRequested,
     };
   },
 
