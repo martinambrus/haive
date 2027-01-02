@@ -162,9 +162,11 @@ export async function isCommitAncestor(
   if (result.code === 1) {
     return false;
   }
-  throw new Error('Could not check feature ancestry before squash', {
-    cause: new GitReadError('merge-base', result.code),
-  });
+  const failure = new ToolOutputError(
+    `Could not check feature ancestry before squash: git merge-base failed: ${gitDetail(result)}`,
+  );
+  failure.cause = new GitReadError('merge-base', result.code);
+  throw failure;
 }
 
 /** True while a merge of `ref` is open in `dir`. */
@@ -1611,6 +1613,19 @@ export async function completeMergeHostSide(
   return mergeCommitted(worktreePath, branch);
 }
 
+async function commitParents(dir: string, ref: string, recoveryAction?: string): Promise<string[]> {
+  const parents = await gitRun(dir, ['rev-list', '--parents', '-n', '1', ref]);
+  if (parents.code !== 0) {
+    const detail = `git rev-list ${ref} failed in ${dir}: ${gitDetail(parents)}`;
+    throw new ToolOutputError(
+      recoveryAction
+        ? `Cannot resume squash: ${detail}. If the merge is missing, ${recoveryAction} in ${dir}, then Retry.`
+        : detail,
+    );
+  }
+  return parents.stdout.trim().split(/\s+/);
+}
+
 /** HEAD when it is a merge of the feature onto exactly `base`: two parents, the first `base`, the
  *  second inside the feature's tip. Parents and ancestry only, never the message. Null only for a
  *  tip that a read showed to be something else: a git error throws, since a caller that took it for
@@ -1620,11 +1635,7 @@ export async function landedFeatureMerge(
   base: string,
   featureRef: string,
 ): Promise<string | null> {
-  const parents = await gitRun(dir, ['rev-list', '--parents', '-n', '1', 'HEAD']);
-  if (parents.code !== 0) {
-    throw new ToolOutputError(`git rev-list HEAD failed in ${dir}: ${gitDetail(parents)}`);
-  }
-  const commits = parents.stdout.trim().split(/\s+/);
+  const commits = await commitParents(dir, 'HEAD');
   if (commits.length !== 3 || commits[1] !== base) return null;
   const feature = await revParse(dir, `refs/heads/${featureRef}^{commit}`);
   if (feature === null || !(await isCommitAncestor(dir, commits[2]!, feature))) return null;
@@ -1643,67 +1654,53 @@ export async function squashMergeCommit(
   onSkipped?: (reason: string) => void,
   squashMergeSha?: string,
 ): Promise<string | null> {
-  const headParents = await gitRun(worktreePath, ['rev-list', '--parents', '-n', '1', 'HEAD']);
-  const headCommits = headParents.stdout.trim().split(/\s+/);
+  const headCommits = await commitParents(worktreePath, 'HEAD');
+  const mayResume =
+    headCommits[0] === baseShaBefore ||
+    (headCommits.length === 2 && headCommits[1] === baseShaBefore);
   let feature = await revParse(
     worktreePath,
     squashMergeSha ? `${squashMergeSha}^2^{commit}` : `refs/heads/${featureRef}^{commit}`,
   );
-  if (feature && !squashMergeSha && headParents.code === 0) {
-    const featureMerge =
-      headCommits[0] === baseShaBefore ||
-      (headCommits.length === 2 && headCommits[1] === baseShaBefore)
-        ? 'ORIG_HEAD'
-        : 'HEAD';
+  if (feature && !squashMergeSha) {
+    const featureMerge = mayResume ? 'ORIG_HEAD' : 'HEAD';
     const mergedFeature = await revParse(worktreePath, `${featureMerge}^2^{commit}`);
     if (mergedFeature && (await isCommitAncestor(worktreePath, mergedFeature, feature))) {
       feature = mergedFeature;
     }
   }
   const recoveryMerge = squashMergeSha ?? 'ORIG_HEAD';
-  const recoveryParents = await gitRun(worktreePath, [
-    'rev-list',
-    '--parents',
-    '-n',
-    '1',
-    recoveryMerge,
-  ]);
-  const recoveryCommits = recoveryParents.stdout.trim().split(/\s+/);
+  const restoreMerge = squashMergeSha
+    ? `restore the recorded feature merge object ${squashMergeSha}`
+    : 'restore ORIG_HEAD to the feature merge';
+  // An up-to-date legacy checkout can lack ORIG_HEAD. Only a possible recovery needs its parents.
+  const recoveryCommits =
+    mayResume && (squashMergeSha || (await revParse(worktreePath, 'ORIG_HEAD')))
+      ? await commitParents(worktreePath, recoveryMerge, restoreMerge)
+      : [];
   // Reset and committed recovery use the first clause; a still-landed recorded merge
   // uses HEAD below. Merely reading the recorded sha proves neither recovery state.
   const recoveringSquash =
-    (headParents.code === 0 &&
-      (headCommits[0] === baseShaBefore ||
-        (headCommits.length === 2 && headCommits[1] === baseShaBefore)) &&
-      recoveryParents.code === 0 &&
-      recoveryCommits.length === 3 &&
-      recoveryCommits[1] === baseShaBefore) ||
-    (squashMergeSha !== undefined && headParents.code === 0 && headCommits[0] === squashMergeSha);
+    (recoveryCommits.length === 3 && recoveryCommits[1] === baseShaBefore) ||
+    (squashMergeSha !== undefined && headCommits[0] === squashMergeSha);
   // Resolver capture excludes X1 (feature in base, personal commit atop M) and X2 (feature in base, HEAD == base, staged tree == M, M^1 != base).
-  if (feature && !recoveringSquash) {
-    const contained = await gitRun(worktreePath, [
-      'merge-base',
-      '--is-ancestor',
-      feature,
-      baseShaBefore,
-    ]);
-    if (contained.code === 0) return null;
-    if (contained.code !== 1) throw new Error('Could not check feature ancestry before squash');
-  }
+  if (
+    feature &&
+    !recoveringSquash &&
+    (await isCommitAncestor(worktreePath, feature, baseShaBefore))
+  )
+    return null;
   if ((await revParse(worktreePath, 'MERGE_HEAD')) !== null) return null;
   const head = await gitRun(worktreePath, ['rev-parse', 'HEAD']);
   if (head.code !== 0) {
-    throw new Error(
-      `Cannot resume squash: HEAD is unreadable; restore the checkout in ${worktreePath}, then Retry.`,
+    throw new ToolOutputError(
+      `Cannot resume squash: HEAD is unreadable: ${gitDetail(head)}. Restore the checkout in ${worktreePath}, then Retry.`,
     );
   }
 
   const resetAlready = head.stdout.trim() === baseShaBefore;
   const committedAlready =
-    !resetAlready &&
-    headParents.code === 0 &&
-    headCommits.length === 2 &&
-    headCommits[1] === baseShaBefore;
+    !resetAlready && headCommits.length === 2 && headCommits[1] === baseShaBefore;
   const skip = (reason: string, action: string): null => {
     if (resetAlready || committedAlready)
       throw new Error(`Cannot resume squash: ${reason}; ${action} in ${worktreePath}, then Retry.`);
@@ -1712,19 +1709,16 @@ export async function squashMergeCommit(
     onSkipped?.(note);
     return null;
   };
-  const restoreMerge = squashMergeSha
-    ? `restore the recorded feature merge object ${squashMergeSha}`
-    : 'restore ORIG_HEAD to the feature merge';
-  const candidate = resetAlready || committedAlready ? recoveryMerge : 'HEAD';
-  const parents = await gitRun(worktreePath, ['rev-list', '--parents', '-n', '1', candidate]);
-  const commits = parents.stdout.trim().split(/\s+/);
+  const commits =
+    resetAlready || committedAlready
+      ? await commitParents(worktreePath, recoveryMerge, restoreMerge)
+      : await commitParents(worktreePath, 'HEAD');
   const matchesMerge = squashMergeSha
     ? commits[0] === squashMergeSha
-    : parents.code === 0 &&
-      commits.length === 3 &&
+    : commits.length === 3 &&
       feature !== null &&
       (await isCommitAncestor(worktreePath, commits[2]!, feature));
-  if (parents.code !== 0 || commits.length !== 3 || !matchesMerge) {
+  if (commits.length !== 3 || !matchesMerge) {
     return skip('the tip is not the recorded feature merge', restoreMerge);
   }
   if (commits[1] !== baseShaBefore) {
