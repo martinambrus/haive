@@ -174,6 +174,16 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1103 · FNF[push-refusal]: preset pushes dropped without a word on a refused origin (+4)
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:39Z · waits for T1100's PR (same files) · kind: fix · found: T1100 reviews 2027-01-02
+
+1. A task type that presets workflow cleanup with `pushBase: true` loses it when the origin is refused: the origin-error form has no `pushBase` field, validation drops the preset, and `12-worktree-cleanup` apply (~:973) finishes with no push and no warning. PRE-EXISTING, consequential, narrow (custom task type with that preset). Direction: carry the preset intent from detect, as T1100 did for gate 4.
+2. The same for a preset `pushToOrigin` at `12-post-onboarding` (~:1174-1181), which must not fail by design (plan-canvas.md): at least warn. PRE-EXISTING, minor; check first that a task type can carry it.
+3. Step 13 finishes a requested push with "nothing to push" on a detached HEAD or an origin removed between steps 12 and 13 (`13-onboarding-push.ts` ~:169, ~:328-333). PRE-EXISTING, minor.
+4. Retry with AI is offered for gate 4 refusals and re-runs apply with the old answer instead of re-opening the form (`api/src/lib/step-flags.ts` ~:45). PRE-EXISTING, minor.
+5. Task-level Retry at gate 4 does not pause its form, so a preset push is sent again without showing current values (`api/src/routes/tasks/steps.ts` `retryTaskAtStep` ~:765, pause only for cleanup ~:502). PRE-EXISTING, minor.
+
 ### T1102 · Installer and updater leftovers from the T1092, T1094 and T1096 reviews
 
 status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · waits for TASKS_02's #2026, #2027 and #2029 (same files) · kind: fix · found: TASKS_02 reviews 2027-01-02, handed to TASKS_01
@@ -185,7 +195,7 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · 
 
 ### T1101 · Restore and Keep live database are offered when the task workspace is gone
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · kind: fix · found: T1087 review leftover (TASKS_02, 2027-01-02), handed to TASKS_01
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · kind: fix · found: T1087 review leftover (TASKS_02, 2027-01-02), handed to TASKS_01 · progress 2027-01-02T04:39Z: built (page data, resolve route, step 12 check); review found step 12's merge-phase check and `13-pr-wait` still giving Restore guidance, fix round running
 
 The task page (`api/src/routes/tasks/index.ts` ~:1501, `pendingRestore.canKeepLive` / `canResolve`) and the workflow cleanup (`worker/.../12-worktree-cleanup.ts` `checkRestore` ~:1031) still offer Restore and Keep the live database when the task's workspace no longer exists. Consequential.
 
@@ -195,11 +205,15 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · 
 
 A refused gate 4 push raises no banner, the task moves on to worktree cleanup, and Retry is hidden once the task completes, so the push cannot be repeated from the task page (`web/src/app/(app)/tasks/[id]/page.tsx` ~:4091-4096, ~:4746-4776). Consequential.
 
+Progress 2027-01-02T04:39Z: built and reviewed twice. A requested or preset gate 4 push that is refused now fails the step (banner and Retry), and so does an onboarding step 13 push requested by step 12; an unrequested push still completes. PR next. Leftovers filed as T1103.
+
 ### T1099 · Form submit and step Skip revive a failed task with no custom-tool signing-key check
 
 status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · kind: fix · found: T1081 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
 
 T1081 added `assertCustomToolsSigningKey` to Start, Resume, Retry, clarify revival and the CLI switch. Form submit (`api/src/routes/tasks/steps.ts` submit route ~:1213, revival at ~:1374-1379) and the step actions that revive through `withClaimRevival` without it (Skip ~:2322, and the actions at ~:2065 and ~:2194) still revive a failed task whose custom tools cannot run; only the worker refuses later. Consequential. Integrations have the same admitted-then-failed shape (`step-integrations.ts` ~:258-262); check whether it is reachable.
+
+Progress 2027-01-02T04:39Z: PR #2034 (submit and Skip check the key; Skip reads the status under the task row lock), bots clean, CI running. Leftovers, both minor and pre-existing, left as is: a form answer whose task fails after the submit's admission check can still reopen it with the worker checking the key only at dispatch (`steps.ts` ~:1396-1402, `_advance-guards.ts` ~:61-65); integrations are checked in the worker only and no API route revives a task for them (`step-integrations.ts` ~:258).
 
 ### T1098 · Parked audit bundle: run app index refresh after a landed commit
 
