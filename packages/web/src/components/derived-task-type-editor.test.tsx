@@ -751,6 +751,31 @@ describe('derived editor', () => {
     },
   );
 
+  it('explains a refused base prompt removal through TaskTypeEditor at the change limit', async () => {
+    const entry = { ...newPromptStep([]), template: 'Base prompt' };
+    // A prompt on the base path costs a new removal, unlike an overlay insertion.
+    const { catalog, candidates } = derivedFixture();
+    candidates[0]!.stepIds.push(`custom.mine.${entry.slug}`);
+    mocks.getTaskTypeCatalog.mockResolvedValue(catalog);
+    mocks.getAdminTaskType.mockResolvedValue({
+      taskType: {
+        ...row,
+        changes: Array.from({ length: MAX_DERIVED_CHANGES }, (_, i) => ({ remove: `old-${i}` })),
+        promptSteps: { [entry.slug]: entry },
+      },
+      availability: { available: true },
+    });
+    await mount({ slug: 'mine', duplicateBaseSlug: '' });
+    const steps = within(screen.getByRole('region', { name: 'Steps' }));
+    fireEvent.click(steps.getByRole('button', { name: 'Edit prompt step Prompt step' }));
+    expect(steps.queryByText(derivedChangeLimitMessage())).toBeNull();
+    fireEvent.click(steps.getByRole('button', { name: 'Remove prompt step' }));
+    expect(steps.getByText(derivedChangeLimitMessage()).getAttribute('role')).toBe('status');
+    expect((steps.getByLabelText('Prompt template') as HTMLTextAreaElement).value).toBe(
+      'Base prompt',
+    );
+  });
+
   it('delegates base prompt removal to the overlay without deleting base definitions', () => {
     const entry = { ...newPromptStep([]), template: 'Base prompt' };
     const refusal = derivedChangeLimitMessage();
