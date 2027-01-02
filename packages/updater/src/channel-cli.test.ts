@@ -1119,7 +1119,7 @@ describe('early refusal install fields', () => {
 
   it('keeps the display note in the stored journal after a long refusal is truncated', async () => {
     await writeFile(join(dir, '.env'), 'HAIVE_CHANNEL=acme\n');
-    const failure = new Error('x'.repeat(2050));
+    const failure = new Error('x'.repeat(2050) + 'final cause');
     vi.mocked(images.readImageSettings).mockRejectedValueOnce(failure);
     const stored = vi.fn(async (..._args: unknown[]) => [{ id: 'attempt' }]);
     const tx = Object.assign(stored, { json: (value: unknown) => value });
@@ -1132,6 +1132,7 @@ describe('early refusal install fields', () => {
     const error = stored.mock.calls[0]![5] as string;
     expect(error.length).toBeLessThanOrEqual(2048);
     expect(error).toContain('… [truncated]');
+    expect(error).toContain('final cause. Current version');
     expect(error).toMatch(/Current version could not be resolved from literal \.env settings\.$/);
   });
 
