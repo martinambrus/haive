@@ -11,7 +11,7 @@ it('keeps literal Jest titles in one suite and escapes regex characters', async 
   }));
   const result = await rerunFailures(
     'jest',
-    'FAIL test/a.test.js\n  ● price › $1.00?\nTests:  1 failed, 1 passed, 2 total',
+    'FAIL test/a.test.js\n  ● price › $1.00?\nTest Suites: 1 failed, 1 total\nTests:  1 failed, 1 passed, 2 total',
     run,
     { checkTree, files: ['test/a.test.js'] },
   );
@@ -106,6 +106,17 @@ it('refuses a Playwright snapshot write even for an ignored file', async () => {
   ).toMatchObject({
     classification: 'inconclusive',
     reason: expect.stringMatching(/snapshot/i),
+  });
+  expect(run).not.toHaveBeenCalled();
+});
+
+it('rejects two failing Jest suites when the second header has a duration', async () => {
+  const run = vi.fn(async () => ({ ran: true, passed: true, output: 'Tests: 2 passed, 2 total' }));
+  const output =
+    'FAIL a.test.js\n  ● first\nFAIL b.test.js (7 s)\n  ● second\nTest Suites: 2 failed, 2 total\nTests: 2 failed, 1 passed, 3 total';
+  expect(await rerunFailures('jest', output, run, { checkTree })).toMatchObject({
+    classification: 'inconclusive',
+    reason: expect.stringMatching(/suite/i),
   });
   expect(run).not.toHaveBeenCalled();
 });

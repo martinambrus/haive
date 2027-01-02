@@ -100,7 +100,7 @@ function selectFailures(framework: TestFramework, text: string): Selection | nul
     case 'jest': {
       // A name filter applies to every selected suite. Only one failing
       // suite makes the association between file and full titles unambiguous.
-      const files = names(text, /^FAIL +([^ \n]+)$/gm);
+      const files = names(text, /^FAIL +([^ \n]+)(?: +\(\d+(?:\.\d+)? s\))?$/gm);
       const titles = names(text, /^  ● (.+)$/gm);
       const file = files[0];
       if (
@@ -210,6 +210,8 @@ export async function rerunFailures(
     return inconclusive('Playwright wrote a snapshot during the first run.');
   const stop = earlyStop(framework, text, command);
   if (stop) return inconclusive(stop);
+  if (framework === 'jest' && count(text, /^Test Suites: +(\d+) failed\b/m) !== 1)
+    return inconclusive('Jest did not confirm exactly one failing suite.');
   const selection = selectFailures(framework, text);
   if (
     !selection ||
