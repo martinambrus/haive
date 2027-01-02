@@ -904,7 +904,28 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     it('serializes the last slot across coders, charges zero hits, and replays after scrubbing', async () => {
       const { first, second, events } = await sender();
       for (let i = 0; i < 7; i++) expect((await first.post('change ' + i)).status).toBe(200);
-      const results = await Promise.all([first.post('left'), second.post('right')]);
+      // Neither request can spend the last slot until both are queued on this repository's key.
+      let requests!: Promise<Response[]>;
+      const waiters = await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repo)}, 0))`,
+        );
+        requests = Promise.all([first.post('left'), second.post('right')]);
+        const deadline = Date.now() + CLAIM_WRITE_LIMITS.repositoryLockMs;
+        do {
+          const [row] = await tx.execute<{ count: number }>(sql`
+            select count(distinct waiting.pid)::int as count
+            from pg_locks held
+            join pg_locks waiting using (locktype, database, classid, objid, objsubid)
+            where held.pid = pg_backend_pid() and held.granted and held.locktype = 'advisory'
+              and not waiting.granted
+          `);
+          if (row!.count === 2) return row!.count;
+        } while (Date.now() < deadline);
+        return 0;
+      });
+      const results = await requests;
+      expect(waiters).toBe(2);
       expect(results.map((r) => r.status).sort()).toEqual([200, 429]);
       const rows = await events();
       expect(rows).toHaveLength(8);
