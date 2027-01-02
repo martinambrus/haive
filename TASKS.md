@@ -181,7 +181,7 @@ Members (their text stays in the parent blocks): T588 item 12 (gate 4 can push w
 
 ### T1081 · Parked audit bundle: custom workflow admission
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:46Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:46Z · in review #2014 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T687 item 22 (gate 3 offers the insight pick when 08e is present but gate 2 is absent, then refuses every submit), T679 item 18 (removing a base step at the change-list cap silently does nothing), T563 item 1 (the Start gate does not check the custom-tool signing key, which the worker checks before the step runs).
 
