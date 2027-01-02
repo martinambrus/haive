@@ -740,12 +740,6 @@ it.each([
     1,
   ],
   [
-    'error with text',
-    'antigravity-stream-json',
-    jsonl({ event: 'result', result: { error: 'failed', response: 'failed' } }),
-    0,
-  ],
-  [
     'failed step',
     'antigravity-stream-json',
     jsonl({
@@ -763,6 +757,28 @@ it.each([
   await production({ ...cases[0]!.spec, outputFormat }, [], [], 'forbid', false, seen);
   expect(seen).not.toHaveBeenCalled();
 });
+
+it.each([{ status: 'ERROR' }, { error: 'failed' }])(
+  'accepts an Antigravity answer alongside %o without recording handoff',
+  async (failure) => {
+    const seen = vi.fn();
+    const output = jsonl(
+      { event: 'step_update', step_update: { state: 'ERROR', text_delta: 'diagnostic' } },
+      { event: 'result', result: { ...failure, response: 'ANSWER', usage: { input_tokens: 10 } } },
+    );
+    boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+      s.onStdoutChunk?.(output);
+      return result(output, 0);
+    });
+    const spec = { ...cases[0]!.spec, outputFormat: 'antigravity-stream-json' as const };
+    const outcome = await production(spec, [], [], 'forbid', false, seen);
+    expect(outcome).toMatchObject({ exitCode: 0, rawOutput: 'ANSWER', errorMessage: null });
+    expect(outcome.cleanTranscript?.segments).toMatchObject([
+      { kind: 'model', text: 'diagnostic' },
+    ]);
+    expect(seen).not.toHaveBeenCalled();
+  },
+);
 
 it.each([125, 97, 98])('refunds stdin written before startup failure %i', async (exitCode) => {
   for (const spec of [

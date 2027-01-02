@@ -94,10 +94,15 @@ export async function executePreparedInvocation(
   return executeKernel(input);
 }
 
+interface KernelObservations {
+  record?: TransportPolicyRecord;
+  resultError?: boolean;
+}
+
 /** Attaches the verified transport policy record, when the invocation had one, to whichever outcome
  *  the body returns. An unstamped invocation's outcome object is untouched. */
 async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcome> {
-  const holder: { record?: TransportPolicyRecord } = {};
+  const holder: KernelObservations = {};
   // The token prelude can write stdin even for argv delivery. Classify by the actual
   // prompt transport, including the recursive Codex exec fallback.
   const argv =
@@ -114,13 +119,14 @@ async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcom
       },
     };
   const outcome = await executeKernelBody(input, holder);
-  if (argv && outcome.exitCode === 0 && !outcome.errorMessage) input.promptHandoff?.('completed');
+  if (argv && outcome.exitCode === 0 && !outcome.errorMessage && !holder.resultError)
+    input.promptHandoff?.('completed');
   return holder.record ? { ...outcome, transportPolicy: holder.record } : outcome;
 }
 
 async function executeKernelBody(
   input: PreparedInvocation,
-  holder: { record?: TransportPolicyRecord },
+  holder: KernelObservations,
 ): Promise<ExecutionOutcome> {
   const { runtime, sinks, signal } = input;
   if (sinks.raw && runtime.spawner.publishesRawOutput) {
@@ -346,12 +352,11 @@ async function executeKernelBody(
       : null;
   const museCollector =
     outputFormat === 'muse-code-jsonl' ? createMuseCodeCollector(onReplyText) : null;
-  const jsonlCollector =
-    museCollector ??
-    codexCollector ??
-    (outputFormat === 'antigravity-stream-json'
-      ? createAntigravityStreamCollector(onReplyText, toolUsage, argvResponse)
-      : null);
+  const antigravityCollector =
+    outputFormat === 'antigravity-stream-json'
+      ? createAntigravityStreamCollector(onProseText, toolUsage, argvResponse)
+      : null;
+  const jsonlCollector = museCollector ?? codexCollector ?? antigravityCollector;
   const jsonlCliName = museCollector
     ? 'muse-code'
     : outputFormat === 'antigravity-stream-json'
@@ -669,6 +674,7 @@ async function executeKernelBody(
       sinks.model({ channel: 'billed', model, source: 'muse-code-jsonl' });
   }
   if (jsonlCollector && (museCollector || jsonlCollector.isJsonl())) {
+    holder.resultError = antigravityCollector?.hadResultError();
     const jsonlText = jsonlCollector.getResult();
     const tokenUsage = withAutoCompactWindow(jsonlCollector.getTokenUsage(), mergedSpec);
     // A failed codex turn is judged by its own event, and only on a failing exit: a run Haive

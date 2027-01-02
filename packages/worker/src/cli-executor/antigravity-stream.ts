@@ -33,6 +33,8 @@ export interface AntigravityStreamCollector {
   /** Why there is no usable answer: the result's own error, or a generic
    *  premature-end. Null when a result exists. */
   getNoResultReason: () => string | null;
+  /** An error can accompany a usable answer, so handoff needs a separate signal. */
+  hadResultError: () => boolean;
   getMalformedLineCount: () => number;
   getEventCount: () => number;
   getToolUsage: () => InvocationToolUsage;
@@ -73,6 +75,7 @@ export function createAntigravityStreamCollector(
   // replaces the running sum but cannot say how large any one request was.
   let peakPrompt = 0;
   let errorText: string | null = null;
+  let resultError = false;
 
   function processLine(line: string): void {
     const trimmed = line.trim();
@@ -91,7 +94,8 @@ export function createAntigravityStreamCollector(
     if (event.event === 'step_update') {
       const step = event.step_update as Record<string, unknown> | undefined;
       const failed = step?.state === 'ERROR' || !!step?.error;
-      if (!failed && step && typeof step.text_delta === 'string' && step.text_delta.length > 0) {
+      if (step && typeof step.text_delta === 'string' && step.text_delta.length > 0) {
+        if (!failed) onResponse?.();
         onText?.(step.text_delta);
       }
       // A step's usage is one request's; the result's total supersedes the running sum.
@@ -113,14 +117,14 @@ export function createAntigravityStreamCollector(
       if (!r) return;
       const total = usageFrom(r.usage);
       if (total) usage = peakPrompt > 0 ? { ...total, peakPromptTokens: peakPrompt } : total;
-      // An error can include usage and diagnostic text even on exit zero. Keep the
-      // accounting, but never let that text become a successful completion.
-      if (r.status === 'ERROR' || r.error) {
-        errorText = typeof r.error === 'string' && r.error ? r.error : 'antigravity reported ERROR';
-        return;
-      }
+      // ERROR with an empty response is how agy reports a refusal it exits 0
+      // for — the case its --log-file capture exists to catch. Here it is a
+      // field, so it needs no log parsing.
+      if (typeof r.error === 'string' && r.error.length > 0) errorText = r.error;
       if (typeof r.response === 'string' && r.response.length > 0) response = r.response;
-      if (total || response) onResponse?.();
+      else if (r.status === 'ERROR' && !errorText) errorText = 'antigravity reported ERROR';
+      resultError = r.status === 'ERROR' || !!r.error;
+      if (!resultError && (total || response)) onResponse?.();
     }
   }
 
@@ -132,6 +136,7 @@ export function createAntigravityStreamCollector(
       for (const line of lines) processLine(line);
     },
     getResult: () => response,
+    hadResultError: () => resultError,
     isJsonl: () => eventCount > 0,
     getEventCount: () => eventCount,
     getTokenUsage: () => usage,

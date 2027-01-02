@@ -72,6 +72,16 @@ describe('antigravity stream-json collector', () => {
     expect(c.getNoResultReason()).toBe('authentication failed or timed out');
   });
 
+  it('keeps an answer alongside an error for streaming and sequential runs', () => {
+    const output = AUTH_FAILURE.replace('"response":""', '"response":"ANSWER"');
+    const c = createAntigravityStreamCollector();
+    c.onChunk(output + '\n');
+    expect(c.getResult()).toBe('ANSWER');
+    expect(c.getNoResultReason()).toBeNull();
+    expect(c.hadResultError()).toBe(true);
+    expect(extractAntigravityStreamOutput(output).text).toBe('ANSWER');
+  });
+
   it('keeps the usage a timed-out run had already spent', () => {
     // The tokens were billed whether or not an answer came back, so dropping
     // them would under-report spend on exactly the runs that cost most.
