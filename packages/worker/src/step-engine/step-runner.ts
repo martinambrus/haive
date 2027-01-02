@@ -1,6 +1,5 @@
 import { unknownDelivery } from '@haive/shared/delivered-size';
 import { preparedDelivery } from './steps/workflow/_change-size.js';
-import { receivesWorkflowNotices } from './claim-notice-pass.js';
 import {
   ClaimNoticePass,
   receivesDagNotices,
