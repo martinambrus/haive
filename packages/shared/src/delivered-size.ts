@@ -45,6 +45,55 @@ export const deliveryMeasurementSchema = z
     (m) => (m.state === 'unknown' ? !!m.reason : !!m.result),
     'Measurement needs result or unknown reason',
   );
+export const writerRoleSchema = z.enum([
+  'implementation',
+  'repair',
+  'simplifier',
+  'simplifier_fixup',
+  'dag_coder',
+  'dag_coder_repair',
+  'dag_merge_fixer',
+  'read_only',
+  'unclassified',
+]);
+export const invocationPurposeSchema = z.object({
+  invocationId: z.string().min(1),
+  taskStepId: z.string().min(1),
+  stepId: z.string().min(1),
+  generation: z.number().int().nonnegative(),
+  round: z.number().int().nonnegative(),
+  issueId: z.string().nullable(),
+  role: writerRoleSchema,
+  providerId: z.string().nullable(),
+  cliName: z.string().nullable(),
+});
+export type InvocationPurpose = z.infer<typeof invocationPurposeSchema>;
+const writerSchema = invocationPurposeSchema.extend({
+  invocationId: z.string().min(1).nullable(),
+  taskStepId: z.string().min(1).nullable(),
+  stepId: z.string().min(1).nullable(),
+  round: z.number().int().nonnegative().nullable(),
+  generation: z.number().int().nonnegative().nullable(),
+  served: z.string().nullable(),
+  identitySource: z.string().nullable(),
+  identityMatch: z.string().nullable(),
+});
+export type DeliveredWriter = z.infer<typeof writerSchema>;
+// Old v2 records grouped by provider without invocation ids are readable, never guessed.
+const legacyWriterSchema = z.record(z.string(), z.unknown()).transform(() => ({
+  invocationId: null,
+  taskStepId: null,
+  stepId: null,
+  generation: null,
+  round: null,
+  issueId: null,
+  role: 'unclassified' as const,
+  providerId: null,
+  cliName: null,
+  served: null,
+  identitySource: null,
+  identityMatch: null,
+}));
 export const deliveredSizeSchema = z
   .object({
     version: z.literal(2),
@@ -66,7 +115,9 @@ export const deliveredSizeSchema = z
     partial: z.boolean(),
     approximate: z.boolean(),
     unknownReason: z.string().nullable(),
-    writers: z.array(z.record(z.string(), z.unknown())).nullable(),
+    writers: z.array(z.union([writerSchema, legacyWriterSchema])).nullable(),
+    attribution: z.enum(['pure', 'mixed', 'not_recorded', 'unclassified']).default('unclassified'),
+    outerFixRounds: z.number().int().nonnegative().nullable().default(null),
   })
   .refine(
     (value) =>
@@ -130,5 +181,7 @@ export function unknownDelivery(
     approximate: false,
     unknownReason: 'Delivery measurement unavailable.',
     writers: null,
+    attribution: 'unclassified',
+    outerFixRounds: null,
   };
 }

@@ -57,16 +57,20 @@ interface Fake {
   writerRows: unknown[];
   insightEvents: unknown[];
   writersSql: string[];
+  fixRounds: number;
+  roundsSql?: string;
   writersRead?: () => Promise<unknown[]>;
 }
 
 function context() {
   const events: Row[] = [];
-  const fake: Fake = { writerRows: [], insightEvents: [], writersSql: [] };
-  const select = () => {
+  const fake: Fake = { writerRows: [], insightEvents: [], writersSql: [], fixRounds: 0 };
+  const select = (fields?: Record<string, unknown>) => {
     let table: unknown;
     const chain: Record<string, any> = {};
     const note = (condition: any) => {
+      if (fields && 'count' in fields && condition)
+        fake.roundsSql = dialect.sqlToQuery(condition).sql;
       if (
         table &&
         getTableName(table as typeof schema.cliInvocations) === 'cli_invocations' &&
@@ -87,7 +91,9 @@ function context() {
           table && getTableName(table as typeof schema.cliInvocations) === 'cli_invocations'
             ? (fake.writersRead?.() ?? fake.writerRows)
             : table && getTableName(table as typeof schema.taskEvents) === 'task_events'
-              ? fake.insightEvents
+              ? fields && 'count' in fields
+                ? [{ count: fake.fixRounds }]
+                : fake.insightEvents
               : [],
         ).then(resolve, reject),
     });
@@ -340,36 +346,76 @@ it('a missing delivered SHA stays unknown without substituting HEAD', async () =
 });
 
 describe('retained delivery controls', () => {
-  it('records who ran, keeping superseded runs apart and an unreported model null', async () => {
+  it('snapshots exact writers and fix events, retaining failed/superseded passes', async () => {
     const { ctx, fake } = context();
-    const run = (provider: string, served: string | null, supersededAt: Date | null = null) => ({
+    const row = (invocationId: string, served: string | null, role = 'implementation') => ({
+      invocationId,
+      taskStepId: 's',
       stepId: '07-phase-2-implement',
-      provider,
-      identity: { requested: 'asked', served },
-      supersededAt,
+      generation: 1,
+      round: 0,
+      identity: { served, source: 'stream-json', match: 'exact' },
+      purpose: {
+        invocationId,
+        taskStepId: 's',
+        stepId: '07-phase-2-implement',
+        generation: 1,
+        round: 0,
+        issueId: null,
+        role,
+        providerId: 'deleted',
+        cliName: 'codex',
+      },
     });
-    fake.writerRows = [
-      run('claude-code', 'm1'),
-      run('claude-code', 'm1'),
-      run('claude-code', 'm1', new Date()),
-      run('codex', null),
-      { stepId: '07-phase-2-implement', provider: null, identity: null, supersededAt: null },
-    ];
+    fake.writerRows = [row('a', 'm1'), row('b', 'm1'), row('reviewer', 'other', 'read_only')];
+    fake.fixRounds = 3;
     await change();
     await gate(ctx);
-    const base = { stepId: '07-phase-2-implement', requested: 'asked' };
-    expect(preparedDelivery(ctx)!.writers).toEqual([
-      { ...base, provider: 'claude-code', served: 'm1', superseded: false, count: 2 },
-      { ...base, provider: 'claude-code', served: 'm1', superseded: true, count: 1 },
-      { ...base, provider: 'codex', served: null, superseded: false, count: 1 },
-      { ...base, provider: null, requested: null, served: null, superseded: false, count: 1 },
-    ]);
-    // Summary runs carry no task_step_id, so the join on it leaves them out.
+    expect(preparedDelivery(ctx)).toMatchObject({ attribution: 'pure', outerFixRounds: 3 });
+    expect(fake.roundsSql).toContain('"task_events"."event_type" = ');
+    expect(fake.roundsSql).toContain('"task_events"."created_at" <= ');
+    expect(preparedDelivery(ctx)!.writers?.map((w) => w.invocationId)).toEqual(['a', 'b']);
+    expect(preparedDelivery(ctx)!.writers?.[0]).toMatchObject({
+      cliName: 'codex',
+      providerId: 'deleted',
+      served: 'm1',
+      identitySource: 'stream-json',
+    });
     const sql = fake.writersSql.join(' | ');
     expect(sql).toContain('"cli_invocations"."task_step_id" = "task_steps"."id"');
     expect(sql).toContain('"cli_invocations"."task_id" = ');
     expect(sql).toContain('"cli_invocations"."started_at" is not null');
+    expect(sql).toContain('"cli_invocations"."started_at" <= ');
+    expect(sql).toContain('"cli_invocations"."summary_for_step_id" is null');
     expect(sql).not.toContain('superseded_at');
+  });
+
+  it('records legitimate zero outer fix rounds for a captured lifecycle', async () => {
+    const { ctx, fake } = context();
+    fake.writerRows = [
+      {
+        invocationId: 'a',
+        taskStepId: 's',
+        stepId: '07',
+        generation: 0,
+        round: 4,
+        identity: { served: 'm' },
+        purpose: {
+          invocationId: 'a',
+          taskStepId: 's',
+          stepId: '07',
+          generation: 0,
+          round: 4,
+          issueId: null,
+          role: 'implementation',
+          providerId: 'p',
+          cliName: 'codex',
+        },
+      },
+    ];
+    await change();
+    await gate(ctx);
+    expect(preparedDelivery(ctx)!.outerFixRounds).toBe(0);
   });
 
   it('measures what the commit holds, not what is left on disk', async () => {
@@ -727,10 +773,23 @@ it.each(['dirty skip', 'clean fork', 'counter failure', 'directory failure'] as 
     const { ctx, fake } = context();
     fake.writerRows = [
       {
+        invocationId: 'writer',
+        taskStepId: 's',
         stepId: '07-phase-2-implement',
-        provider: 'codex',
+        generation: 0,
+        round: 0,
         identity: { requested: 'asked', served: 'served' },
-        supersededAt: null,
+        purpose: {
+          invocationId: 'writer',
+          taskStepId: 's',
+          stepId: '07-phase-2-implement',
+          generation: 0,
+          round: 0,
+          issueId: null,
+          role: 'implementation',
+          providerId: 'p',
+          cliName: 'codex',
+        },
       },
     ];
     const { recordDeliveredSize: record } = await import('./_change-size.js');
@@ -753,11 +812,10 @@ it.each(['dirty skip', 'clean fork', 'counter failure', 'directory failure'] as 
       writers: [
         {
           stepId: '07-phase-2-implement',
-          provider: 'codex',
-          requested: 'asked',
+          invocationId: 'writer',
+          cliName: 'codex',
           served: 'served',
-          superseded: false,
-          count: 1,
+          role: 'implementation',
         },
       ],
     });
