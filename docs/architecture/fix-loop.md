@@ -303,8 +303,10 @@ block cap the oldest entries drop whole under one omission line. That dedupe col
 repeat but NOT two rewordings of one finding — the same limit `review_findings` measured for
 prose keys — so the cap, not the dedupe, is what bounds a loop that keeps re-deriving itself.
 
-`contentFingerprint` normalises before hashing — uuids, PATHS (everything from the first
-slash) and all digits — so texts differing only in those are ONE entry. That is the intended
+Before hashing, `contentFingerprint` calls `scrubWorkerErrorPaths` just as the worker does
+when storing an error. This replaces storage paths, including quoted paths with spaces, with
+`[path]`. It strips UUIDs, paths (from the first slash), `[path]` tokens and all digits, so
+texts differing only in those count as one entry. That is the intended
 behaviour and MEASURED it is not over-collapsing: across all 170 real ledger entries and
 diagnoses on the dev install it yields 148 fingerprints, 21 of the dupes byte-identical (the
 case it exists for) and exactly ONE pair with differing text — two 08b diagnoses identical
@@ -350,7 +352,10 @@ does 08d2 for the QA findings a person selects (a 500-finding "Fix all" measured
 they used to hash its last 6,000 characters, so two long diagnoses that differ only in their
 opening (gate 2's words, 08c's `[high]` finding) hashed equal. A payload's
 `fingerprintV2` (the whole-text hash) is trusted; a row without it is recomputed from its stored text
-(`storedFingerprint`), and a text of up to 6,000 characters keeps the value it always had. `payload.fingerprint`
+(`storedFingerprint`). A text of up to 6,000 characters keeps its previous fingerprint unless
+it contains a storage path or its `[path]` placeholder. A row written before the upgrade keeps
+its old `fingerprintV2`, so a loop spanning the upgrade can miss one match but remains bounded
+by the round cap. `payload.fingerprint`
 still holds the old tail-only hash (`legacyContentFingerprint`), because a worker from before this rule
 trusts it and compares it with its own tail-only hash.
 
