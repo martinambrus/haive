@@ -23,5 +23,11 @@ const EXTENSIONS: Record<string, LanguageName> = {
   cjs: 'javascript',
   jsx: 'javascript',
 };
-export const changeSizeLanguage = (path: string): LanguageName | undefined =>
-  EXTENSIONS[path.split('.').pop()?.toLowerCase() ?? ''];
+/** The extension is what follows the last dot of the file name, as `path.extname` reads it: a
+ *  name with no dot, or whose only dot leads it, has none, so a root file named `install` or
+ *  `module` is not PHP. */
+export const changeSizeLanguage = (path: string): LanguageName | undefined => {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? EXTENSIONS[name.slice(dot + 1).toLowerCase()] : undefined;
+};

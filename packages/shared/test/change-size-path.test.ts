@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { excludedChangeSizePath } from '../src/change-size.js';
+import { changeSizeLanguage, excludedChangeSizePath } from '../src/change-size.js';
 
 // Every alternative of the original policy has a positive and a near-miss control.
 const directories = [
@@ -126,5 +126,26 @@ cases.push(
 describe('change-size path policy parity', () => {
   it.each(cases)('%s excludes=%s', (path, excluded) => {
     expect(excludedChangeSizePath(path)).toBe(excluded);
+  });
+});
+
+describe('changeSizeLanguage', () => {
+  it.each([
+    ['install', undefined],
+    ['module', undefined],
+    ['inc', undefined],
+    ['py', undefined],
+    ['bin/install', undefined],
+    ['.php', undefined],
+    ['src/.module', undefined],
+    ['dir.php/README', undefined],
+    ['web/mymod.install', 'php'],
+    ['mymod.module', 'php'],
+    ['a/b.c/theme.inc', 'php'],
+    ['tool.PY', 'python'],
+    ['src/app.tsx', 'tsx'],
+    ['lib/x.test.mjs', 'javascript'],
+  ] as const)('%s -> %s', (path, language) => {
+    expect(changeSizeLanguage(path)).toBe(language);
   });
 });
