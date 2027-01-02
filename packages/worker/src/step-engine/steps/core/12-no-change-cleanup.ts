@@ -506,6 +506,7 @@ export const noChangeCleanupStep: StepDefinition<
     if (!journal)
       await assertWorktreeRestored(ctx.db, ctx.taskId, null, {
         finishingTask: true,
+        workspaceGone: true,
         withoutRemoval: true,
         status: 'failed',
       });
@@ -531,7 +532,8 @@ export const noChangeCleanupStep: StepDefinition<
             rel: stageRel(journal),
             originalWorktreePath: journal.worktreePath,
           },
-          restoreCheck,
+          // DDEV resolves the original path even when the staged directory still exists.
+          { ...restoreCheck, workspaceGone: true },
         );
         await removeNoFollow(ctx.repoPath, stageRel(journal), {
           recursive: true,

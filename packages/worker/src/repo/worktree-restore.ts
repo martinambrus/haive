@@ -63,6 +63,7 @@ type RestoreOptions = {
   status?: Parameters<typeof discardOnly>[0];
   withoutRemoval?: boolean;
   finishingTask?: boolean;
+  workspaceGone?: boolean;
 };
 
 export async function assertWorktreeRestored(
@@ -127,17 +128,31 @@ async function assertTaskRestored(
     }
   }
   const status = options.status ?? 'running';
-  const guidance = restoreOptions(taskId, pending, status);
+  let message: string;
+  if (options.finishingTask && !options.shared) {
+    message = 'This task cannot finish while a database restore is owed. ';
+    if (options.workspaceGone) {
+      message +=
+        'The DDEV workspace is no longer at its original path. Choose Cancel to end the task and discard its live database.';
+      if (isRenameBackup(taskId, snapshot))
+        message +=
+          ' Or open Resolve database restore, choose Discard rename restore to give up the pre-rename data, then Retry this step. Restore and Keep the live database cannot run without the workspace.';
+    } else {
+      message +=
+        'Use Resolve database restore. ' +
+        restoreOptions(taskId, pending, status) +
+        ' After resolving the restore, Retry this step.';
+    }
+  } else {
+    message =
+      'Worktree retained to protect .ddev/db_snapshots/ while a database restore is owed. ' +
+      restoreOptions(taskId, pending, status);
+  }
   const refusal = new WorktreeRestoreOwed(
     taskId,
     pending.eventId,
     snapshot,
-    options.finishingTask && !options.shared
-      ? 'This task cannot finish while a database restore is owed. Use Resolve database restore. ' +
-          guidance +
-          ' After resolving the restore, Retry this step.'
-      : 'Worktree retained to protect .ddev/db_snapshots/ while a database restore is owed. ' +
-          guidance,
+    message,
     pending.obligationId,
   );
   // A shared check always has a location: it names the directory that stays, staged or not.
