@@ -39,7 +39,11 @@ function readRow(value: unknown, limits: Limits): TraceRow | null {
   // Reject oversized input whole so no unscanned prefix can survive clipping.
   if ([raw.action, raw.target, raw.result].some((text) => text.length > limits.bytes)) return null;
   const label = (text: string, width: number) => {
-    const safe = collapseToLine(redactCredentialText(text.toWellFormed()));
+    // Strip invisible formatting before scanning so it cannot split a credential.
+    const visible = text
+      .toWellFormed()
+      .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '');
+    const safe = collapseToLine(redactCredentialText(visible));
     return Array.from(safe).slice(0, width).join('').trim();
   };
   const action = label(raw.action, limits.action);

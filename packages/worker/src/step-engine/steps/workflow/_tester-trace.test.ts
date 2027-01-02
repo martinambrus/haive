@@ -64,6 +64,20 @@ describe('08a tester trace', () => {
     }
   });
 
+  it('strips bidi and invisible controls before scrubbing and clipping every label', () => {
+    const hidden =
+      '\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u200c\u200d\u200e\u200f\ufeff';
+    const input = report({
+      action: 'cl' + hidden + 'ick',
+      target: 'Sa' + hidden + 've',
+      result: 'gh' + hidden + 'p_' + 'a1B2c3'.repeat(6),
+      screenshot: '01-' + hidden + 'save.webp',
+    });
+    expect(readTesterTrace(input, { target: 4 }).rows).toEqual([
+      { ...row, result: CREDENTIAL_WITHHELD },
+    ]);
+  });
+
   it('scrubs each field before clipping by Unicode code point', () => {
     const secret = 'ghp_' + 'a1B2c3'.repeat(6);
     const input = report({
