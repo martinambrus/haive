@@ -123,10 +123,18 @@ async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcom
   // Gemini reports its response only during final parsing. Wait for that before
   // returning a failed run's reservation or falling back to local delivery evidence.
   if (!input.spec.codexAppServer && !observed && outcome.exitCode !== null) {
-    if (outcome.exitCode !== 0) input.promptNotSent?.();
+    // Local evidence counts only for a run that answered. Antigravity reports provider
+    // failures with exit 0 and no answer, Claude can exit 0 with is_error, and a superseded
+    // attach exits 0 too: each returns the reservation, since a bounded replay is better
+    // than a notice lost on a run that never answered.
+    const answered =
+      outcome.exitCode === 0 &&
+      !outcome.errorMessage &&
+      !holder.resultError &&
+      !!outcome.rawOutput?.trim();
+    if (!answered) input.promptNotSent?.();
     else if (holder.stdinWritten) input.promptHandoff?.('stdin-written');
-    else if (argv && !outcome.errorMessage && !holder.resultError)
-      input.promptHandoff?.('completed');
+    else if (argv) input.promptHandoff?.('completed');
   }
   return holder.record ? { ...outcome, transportPolicy: holder.record } : outcome;
 }

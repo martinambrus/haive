@@ -581,8 +581,11 @@ The next recovery pass after switch-off retires pending notices (every 60 second
 100 rows per pass), but any notice still pending when announcements resume is delivered.
 
 Codex app-server turn acceptance or the first real provider reply on any other transport
-records `prompted`. Without a reply, only an exit of zero can confirm a recorded stdin write
-or a successful argv completion. That proves handoff only. Recovery
+records `prompted`. Without a reply, only a run that exits zero with an answer and no error
+confirms a recorded stdin write or an argv completion. That proves handoff only. A run that
+ends any other way without a reply (a nonzero exit, a provider error reported with exit zero,
+no answer, a superseded attach) returns its notices at once without spending a replay; a
+timeout is left to recovery. Recovery
 runs before selection, at boot and every minute, up to 100 addresses per pass. It repairs
 legacy `pending` rows, leaves live runs alone and returns pre-launch failures without
 spending a replay. A crash after launch without evidence gets one replay, then

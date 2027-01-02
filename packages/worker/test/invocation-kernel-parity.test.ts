@@ -658,12 +658,18 @@ it.each(['stdin-written', 'turn-accepted', 'provider-response', 'completed', 'no
       expect(seen).not.toHaveBeenCalled();
       if (kind === 'turn-accepted') return appRun(s, []);
       if (kind === 'stdin-written') s.onLifecycle?.({ type: 'stdin-written' });
-      const output = kind === 'provider-response' ? jsonl(assistant) : '';
+      // Local evidence needs a real answer: an empty exit 0 returns the reservation instead.
+      const output =
+        kind === 'provider-response'
+          ? jsonl(assistant)
+          : kind === 'completed' || kind === 'stdin-written'
+            ? 'done'
+            : '';
       s.onStdoutChunk?.(output);
       if (kind === 'stdin-written') expect(seen).not.toHaveBeenCalled();
       return result(output, kind === 'completed' || kind === 'stdin-written' ? 0 : 1);
     });
-    if (kind === 'completed') spec.outputFormat = undefined;
+    if (kind === 'completed' || kind === 'stdin-written') spec.outputFormat = undefined;
     await production(spec, [], [], 'forbid', false, seen);
     expect(seen.mock.calls).toEqual(kind === 'none' ? [] : [[kind]]);
   },
@@ -833,6 +839,54 @@ it('returns a stdin reservation after a Claude login diagnostic and exit 1', asy
   });
   await production(
     { ...cases[0]!.spec, stdinPrompt: 'prompt' },
+    [],
+    [],
+    'forbid',
+    false,
+    seen,
+    refused,
+  );
+  expect(seen).not.toHaveBeenCalled();
+  expect(refused).toHaveBeenCalledOnce();
+});
+
+it.each([
+  {
+    name: 'an Antigravity ERROR result',
+    spec: cases[2]!.spec,
+    output: jsonl({ event: 'result', result: { status: 'ERROR', response: '' } }),
+  },
+  { name: 'empty Antigravity output', spec: cases[2]!.spec, output: '' },
+  {
+    name: 'a steerable Claude is_error result',
+    spec: { ...cases[0]!.spec, stdinInitial: 'prompt', steerable: true },
+    output: jsonl({
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      terminal_reason: 'api_error',
+      result: 'API Error: The response stopped arriving.',
+    }),
+  },
+])('returns a stdin reservation after $name and exit 0', async ({ spec, output }) => {
+  const seen = vi.fn();
+  const refused = vi.fn();
+  boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+    s.onLifecycle!({ type: 'stdin-written' });
+    s.onStdoutChunk?.(output);
+    return result(output, 0);
+  });
+  await production(spec, [], [], 'forbid', false, seen, refused);
+  expect(seen).not.toHaveBeenCalled();
+  expect(refused).toHaveBeenCalledOnce();
+});
+
+it('returns an argv reservation after a superseded exit 0', async () => {
+  const seen = vi.fn();
+  const refused = vi.fn();
+  boundary.run.mockImplementation(async () => result('', 0, false, 'superseded by a newer run'));
+  await production(
+    { ...cases[0]!.spec, outputFormat: undefined },
     [],
     [],
     'forbid',
