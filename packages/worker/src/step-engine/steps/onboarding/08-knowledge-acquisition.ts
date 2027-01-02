@@ -2054,7 +2054,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     );
 
     ctx.logger.info(
-      { taskStepId: ctx.taskStepId, fileTreeLines: fileTree.split('\n').length },
+      {
+        taskStepId: ctx.taskStepId,
+        framework,
+        language,
+        fileTreeLines: fileTree.split('\n').length,
+      },
       'knowledge acquisition detect complete',
     );
     return {
@@ -3062,8 +3067,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     ctx.throwIfCancelled();
     await handOverKnowledgeBase(ctx.repoPath);
 
+    // The drafts have been filed; keep them only when something could not be read, since
+    // that is the one case where the files on disk are the evidence a human needs and a
+    // retry re-runs the whole mining pass anyway.
+    const bodyFailed = omitted.length > 0 || unreadable.length > 0;
     // A topic named as not saved keeps its staged body too: it is the only copy of its text.
-    const draftsKept = omitted.length > 0 || unreadable.length > 0 || notSaved.length > 0;
+    const draftsKept = bodyFailed || notSaved.length > 0;
     if (draftsKept) {
       try {
         const kept = await keepKbDrafts(ctx.repoPath, ctx.taskId, draftPaths, ctx.logger);

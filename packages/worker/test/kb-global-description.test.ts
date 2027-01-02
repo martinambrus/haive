@@ -136,6 +136,17 @@ describe('08 global entries and descriptions', () => {
     });
   });
 
+  it('logs the detected framework and language without the project name', async () => {
+    const context = ctx();
+    const info = vi.spyOn(context.logger, 'info');
+    await knowledgeAcquisitionStep.detect!(context);
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({ framework: null, language: null, taskStepId: context.taskStepId }),
+      'knowledge acquisition detect complete',
+    );
+    expect(JSON.stringify(info.mock.calls)).not.toContain('projectName');
+  });
+
   it('keeps an unticked page when an earlier placement targets it', async () => {
     const kb = path.join(repo, '.haive-data/knowledge_base');
     await mkdir(kb, { recursive: true });
@@ -701,9 +712,9 @@ describe('08 global entries and descriptions', () => {
   });
 
   it.each([
-    ['06_5', async () => (await agentDiscoveryStep.detect(ctx())).__fileTree],
-    ['08', async () => (await knowledgeAcquisitionStep.detect(ctx())).__fileTree],
-    ['09', async () => (await knowledgeQaPrepStep.detect(ctx())).__fileTree],
+    ['06_5', async () => (await agentDiscoveryStep.detect!(ctx())).__fileTree],
+    ['08', async () => (await knowledgeAcquisitionStep.detect!(ctx())).__fileTree],
+    ['09', async () => (await knowledgeQaPrepStep.detect!(ctx())).__fileTree],
     ['09_5', async () => collectShortFileTree(repo)],
   ] as const)('excludes .haive from the %s prompt file tree', async (_, tree) => {
     const dir = path.join(repo, '.haive/kb-kept/task/attempt');
