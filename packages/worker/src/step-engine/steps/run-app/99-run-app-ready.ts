@@ -586,7 +586,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       });
     }
     if (detected.hasOrigin && !detected.branchError) {
-      fields.push(...pushOriginNote(detected, RUN_APP_MISMATCH), {
+      fields.push(...pushOriginNote(detected), {
         type: 'checkbox',
         id: 'push',
         label: `Push ${detected.branch ?? 'this branch'} to origin${pushDestination(detected)} before finishing`,

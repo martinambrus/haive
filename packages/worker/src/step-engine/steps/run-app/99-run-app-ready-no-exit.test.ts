@@ -317,7 +317,12 @@ describe('run-app ready gate apply when a push is asked for', () => {
     expect.soft(out.message).toMatch(/push was skipped.*by hand.*git push/i);
     expect.soft(out.message).not.toMatch(/retry/i);
     expect(warning()).toMatch(/push was skipped.*by hand.*git push/i);
-    expect.soft(JSON.stringify(form)).not.toMatch(/choose Retry/i);
+    expect(form!.fields.find((field) => field.id === 'originAddresses')).toMatchObject({
+      variant: 'warning',
+      body: expect.stringMatching(
+        /separate push address.*push rewrite.*second address.*Remove it in the repository terminal.*Change remote on the Repositories page.*choose Retry/i,
+      ),
+    });
     expect(git(other, ['for-each-ref']).toString()).toBe('');
   });
 
