@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   mkdir,
   mkdtemp,
@@ -697,6 +698,19 @@ describe('08 global entries and descriptions', () => {
         expect(out.degradedNote).toMatch(/not kept.*private-draft\.md.*next dispatch/i);
     },
   );
+
+  it('keeps staging out of a full-tree onboarding Git stage', async () => {
+    const topic = await stagedTopic('INDEX');
+    await apply({ entries: [topic] }, { selectedTopics: [topic.id] });
+    expect(await readFile(path.join(repo, '.haive/kb-draft/.gitignore'), 'utf8')).toBe('*\n');
+    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+    await writeFile(path.join(repo, 'README.md'), '# Project');
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    const staged = execFileSync('git', ['ls-files'], { cwd: repo, encoding: 'utf8' });
+    expect(staged).toContain('README.md');
+    expect(staged).not.toMatch(/\.haive\/kb-(draft|kept)\//);
+  });
 
   it('reads the same staged bodies on a second apply after keeping a draft', async () => {
     const topic = await stagedTopic('INDEX');
