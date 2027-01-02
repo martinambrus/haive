@@ -323,7 +323,7 @@ the connection and never answers stalled each dispatch 30,239 ms. The global hal
 takes the same three bounds and falls back to local-only results even when the global DSN
 is refused. The optional `/rag/search` `note` discloses global-store unavailability; a refused
 DSN names only the parameter and asks an admin to replace the string in Settings > Global KB.
-Both the RAG MCP proxy and custom-MCP `rag-query` display the note alongside retained hits
+The RAG playground, the RAG MCP proxy and custom-MCP `rag-query` display the note alongside retained hits
 (or an empty result), so a global refusal never becomes a whole-search 400 or custom-tool 500.
 Save paths still refuse the DSN. The query embed runs BEFORE the
 connection opens, since a cold embed model takes 4.6-42.8 s and would spend the deadline. A bounded

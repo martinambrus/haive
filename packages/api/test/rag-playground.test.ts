@@ -79,8 +79,17 @@ describe('personal RAG playground', () => {
   it('uses task context and returns the LLM’s readable response', async () => {
     const res = await search({ taskId: TASK, query: '  cookies  ', top_k: 5 });
     expect(res.status).toBe(200);
-    expect(h.search).toHaveBeenCalledWith(TASK, 'cookies', 5);
-    expect(((await res.json()) as { text: string }).text).toBe(
+    expect(h.search).toHaveBeenCalledWith(
+      TASK,
+      'cookies',
+      5,
+      'all',
+      {},
+      { signal: expect.any(AbortSignal) },
+    );
+    const body = (await res.json()) as { text: string };
+    expect(body).not.toHaveProperty('note');
+    expect(body.text).toBe(
       '### 1. [local] src/session.ts  (rrf=0.0500, dense=0.800)\nHuman-readable result',
     );
     expect(

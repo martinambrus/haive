@@ -25,7 +25,8 @@ type RecordedQuery = QueryChoice & {
   text: string | null;
   usageAssessment: RagUsageAssessment | null;
 };
-type SearchResult = { hits: unknown[]; text: string; query: string; topK: number };
+type SearchResponse = { hits: unknown[]; text: string; note?: string };
+type SearchResult = SearchResponse & { query: string; topK: number };
 const BASE = '/rag/playground';
 
 export default function RagPlaygroundPage() {
@@ -165,7 +166,7 @@ function RagPlayground() {
     setResult(null);
     setError(null);
     try {
-      const data = await api.post<{ hits: unknown[]; text: string }>(`${BASE}/search`, {
+      const data = await api.post<SearchResponse>(`${BASE}/search`, {
         taskId: task.id,
         query: submittedQuery,
         top_k: submittedTopK,
@@ -326,6 +327,7 @@ function RagPlayground() {
           {result && (
             <Results
               title="Current results"
+              note={result.note}
               text={result.text}
               count={result.hits.length}
               query={result.query}
@@ -415,12 +417,14 @@ function Pagination({
 
 function Results({
   title,
+  note,
   text,
   count,
   query,
   timestamp,
 }: {
   title: string;
+  note?: string;
   text: string;
   count: number;
   query: string;
@@ -432,6 +436,11 @@ function Results({
         {title} · {count} hits
       </h3>
       <p className="mt-1 break-words text-xs text-neutral-400">Query: {query}</p>
+      {note && (
+        <p role="status" className="mt-2 text-sm text-amber-300">
+          {note}
+        </p>
+      )}
       {timestamp && (
         <p className="mt-1 text-xs text-neutral-500">
           Returned {new Date(timestamp).toLocaleString()}

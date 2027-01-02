@@ -108,6 +108,9 @@ ragPlaygroundRoutes.post('/search', async (c) => {
     throw new HttpError(400, 'Provide a task, a query, and a result limit from 1 to 50');
   const { taskId, query, top_k } = parsed.data;
   await ownTask(taskId, c.get('userId'));
-  const hits = await executeRagSearch(taskId, query, top_k);
-  return c.json({ hits, text: formatRagHits(hits) });
+  const availability: { note?: string } = {};
+  const hits = await executeRagSearch(taskId, query, top_k, 'all', availability, {
+    signal: c.req.raw.signal,
+  });
+  return c.json({ hits, text: formatRagHits(hits), ...availability });
 });

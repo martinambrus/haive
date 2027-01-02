@@ -52,6 +52,21 @@ import { IN_STACK_OLLAMA_URL, DEFAULT_EXTERNAL_OLLAMA_URL } from '@haive/shared/
 import { collapseToLine } from '@haive/shared/collapse-line';
 import { houseRuleShortIds, renderHouseRuleEntry } from '@haive/shared/house-rule-render';
 
+// Admins can manage other people's entries, but task routes are owner-only.
+function canViewSourceTask(entry: GlobalKbEntry): boolean {
+  return entry.isOwner && !!entry.sourceTaskId && entry.sourceTaskStatus != null;
+}
+
+function canCancelEnrichment(entry: GlobalKbEntry): boolean {
+  return (
+    entry.canManage &&
+    entry.source === 'user' &&
+    canViewSourceTask(entry) &&
+    entry.sourceTaskStatus !== 'completed' &&
+    entry.sourceTaskStatus !== 'cancelled'
+  );
+}
+
 function parseList(s: string): string[] {
   return s
     .split(',')
@@ -1149,8 +1164,8 @@ export default function GlobalKbPage() {
     // a cancel — that task exists solely to produce this row, so deleting the row
     // orphans it. A PROMOTED draft (source='promoted') is one incidental artifact of a
     // full onboarding/workflow task; deleting it must NEVER cancel that task. Manual
-    // entries carry no sourceTaskId, so the second clause also excludes them.
-    const cancelsTask = e.source === 'user' && !!e.sourceTaskId;
+    // entries carry no sourceTaskId, so they are excluded too.
+    const cancelsTask = canCancelEnrichment(e);
     const msg = cancelsTask
       ? `Delete "${e.title}" permanently and cancel its enrichment task? This cannot be undone.`
       : `Delete "${e.title}" permanently? This cannot be undone.`;
@@ -1186,7 +1201,7 @@ export default function GlobalKbPage() {
   // kb_author task; the worker then deletes this still-enriching row, and the list
   // poll drops it on the next refresh.
   async function cancelEnrich(e: GlobalKbEntry) {
-    if (!e.canManage || !e.sourceTaskId) return;
+    if (!canCancelEnrichment(e)) return;
     if (!window.confirm(`Cancel enriching "${e.title}"? The draft entry is discarded.`)) return;
     setBusy(true);
     try {
@@ -1202,7 +1217,7 @@ export default function GlobalKbPage() {
   // Retry a failed enrichment: re-run the kb_author enrich step. Its detect phase
   // flips the entry back to 'enriching' and the list poll picks it up.
   async function retryEnrich(e: GlobalKbEntry) {
-    if (!e.sourceTaskId) return;
+    if (!canViewSourceTask(e)) return;
     setRetryNotice(null);
     setBusy(true);
     try {
@@ -2141,7 +2156,8 @@ export default function GlobalKbPage() {
             const inProgress = e.status === 'enriching' || e.status === 'skeleton';
             const failed = e.status === 'failed';
             // The step Retry refuses a task that is not failed, and finds no deleted one.
-            const retryable = failed && !!e.sourceTaskId && e.sourceTaskStatus === 'failed';
+            const canViewTask = canViewSourceTask(e);
+            const retryable = failed && canViewTask && e.sourceTaskStatus === 'failed';
             const clickable = !inProgress && !failed;
             return (
               <Card
@@ -2185,7 +2201,7 @@ export default function GlobalKbPage() {
                       </Badge>
                     )}
                     <div className="ml-auto flex items-center gap-2">
-                      {inProgress && e.canManage && e.sourceTaskId && (
+                      {inProgress && canCancelEnrichment(e) && (
                         <Button
                           size="sm"
                           variant="secondary"
@@ -2212,7 +2228,7 @@ export default function GlobalKbPage() {
                           Retry
                         </Button>
                       )}
-                      {failed && e.sourceTaskId && (
+                      {failed && canViewTask && (
                         <Button
                           size="sm"
                           variant="secondary"
@@ -2277,7 +2293,12 @@ export default function GlobalKbPage() {
                     <p className="min-w-0 text-xs break-words text-neutral-400 [overflow-wrap:anywhere]">
                       {facetsSummary(e.facets)}
                     </p>
-                    {e.sourceTaskId && (
+                    {e.isOwner === false && e.userId && (
+                      <span className="break-all text-xs text-neutral-400">
+                        Owner: {e.userId.slice(0, 8)}
+                      </span>
+                    )}
+                    {canViewTask && (
                       <a
                         href={`/tasks/${e.sourceTaskId}`}
                         target="_blank"
@@ -2295,9 +2316,11 @@ export default function GlobalKbPage() {
                     )}
                     {failed && (
                       <span className="text-xs text-red-400">
-                        {retryable
-                          ? 'Enrichment failed — retry, or open the task for details.'
-                          : 'Enrichment failed — open the task for details.'}
+                        {!canViewTask
+                          ? 'Enrichment failed.'
+                          : retryable
+                            ? 'Enrichment failed — retry, or open the task for details.'
+                            : 'Enrichment failed — open the task for details.'}
                       </span>
                     )}
                   </div>
@@ -2357,7 +2380,7 @@ export default function GlobalKbPage() {
                 <Badge variant="default">{selected.category.replace(/_/g, ' ')}</Badge>
                 {selected.source === 'promoted' && <Badge variant="info">promoted</Badge>}
                 <HouseRuleBadge state={selected.enforcementState} />
-                {selected.sourceTaskId && (
+                {canViewSourceTask(selected) && (
                   <a
                     href={`/tasks/${selected.sourceTaskId}`}
                     target="_blank"

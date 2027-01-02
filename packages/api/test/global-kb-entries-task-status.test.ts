@@ -38,7 +38,7 @@ app.route('/', globalKbRoutes);
 app.onError(errorHandler);
 
 function entry(id: string, status: string, sourceTaskId: string | null) {
-  return { id, title: id, status, sourceTaskId };
+  return { id, title: id, status, sourceTaskId, userId: USER };
 }
 
 describe('the global KB entries list', () => {

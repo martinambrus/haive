@@ -699,14 +699,20 @@ describe.each(['user', 'admin'])('canManage for a signed-in %s', (role) => {
     ['foreign approved', SECOND, true, false],
     ['ownerless approved', null, true, false],
   ])('on list and detail: %s', async (_label, userId, approved, ownerCanManage) => {
-    fake.patch(globalKbEntries, ENTRY, { userId });
+    auditFake.insert(schema.tasks, { id: SECOND, userId: ADMIN, status: 'running' });
+    fake.patch(globalKbEntries, ENTRY, { userId, sourceTaskId: SECOND });
     if (approved) approve(ENTRY, ALWAYS);
     const allowed = role === 'admin' || ownerCanManage;
     const detail = await asJson(await send('GET', `/entries/${ENTRY}`));
     const list = await asJson(await send('GET', '/entries'));
-    expect(detail.entry.canManage).toBe(allowed);
     expect(detail.entry).not.toHaveProperty('canDelete');
-    expect(list.entries.find((entry: Json) => entry.id === ENTRY).canManage).toBe(allowed);
+    for (const row of [detail.entry, list.entries.find((entry: Json) => entry.id === ENTRY)]) {
+      expect.soft(row).toMatchObject({
+        canManage: allowed,
+        isOwner: userId === ADMIN,
+        sourceTaskStatus: userId === ADMIN ? 'running' : null,
+      });
+    }
   });
 
   it.each(['switched_off', 'other_namespace', 'edited'])(
@@ -730,29 +736,53 @@ describe.each(['user', 'admin'])('canManage for a signed-in %s', (role) => {
       category: 'best_practice',
     });
     expect(created.status).toBe(201);
-    expect((await asJson(created)).entry.canManage).toBe(true);
+    expect.soft((await asJson(created)).entry).toMatchObject({
+      canManage: true,
+      isOwner: true,
+      sourceTaskStatus: null,
+    });
     const enriched = await send('POST', '/enrich', {
       title: TITLE,
       seedText: 'Seed',
       cliProviderId: PROVIDER,
     });
     expect(enriched.status).toBe(201);
-    expect((await asJson(enriched)).entry.canManage).toBe(true);
+    expect.soft((await asJson(enriched)).entry).toMatchObject({
+      canManage: true,
+      isOwner: true,
+      sourceTaskStatus: 'created',
+    });
+    auditFake.insert(schema.tasks, { id: SECOND, userId: ADMIN, status: 'running' });
+    fake.patch(globalKbEntries, ENTRY, { sourceTaskId: SECOND });
     if (role === 'admin') approve(ENTRY, ALWAYS);
     const edited = await patch({ body: 'Updated body' });
     expect(edited.status).toBe(200);
-    expect((await asJson(edited)).entry.canManage).toBe(true);
+    expect.soft((await asJson(edited)).entry).toMatchObject({
+      canManage: true,
+      isOwner: true,
+      sourceTaskStatus: 'running',
+    });
   });
 });
 
 describe('canManage on enforcement responses', () => {
   it('is true for the admin both after enforcing and unenforcing', async () => {
+    auditFake.insert(schema.tasks, { id: SECOND, userId: ADMIN, status: 'running' });
+    fake.patch(globalKbEntries, ENTRY, { sourceTaskId: SECOND });
     const enforced = await enforce(ALWAYS);
     expect(enforced.status).toBe(200);
-    expect((await asJson(enforced)).entry.canManage).toBe(true);
+    expect.soft((await asJson(enforced)).entry).toMatchObject({
+      canManage: true,
+      isOwner: true,
+      sourceTaskStatus: 'running',
+    });
     const cleared = await unenforce();
     expect(cleared.status).toBe(200);
-    expect((await asJson(cleared)).entry.canManage).toBe(true);
+    expect.soft((await asJson(cleared)).entry).toMatchObject({
+      canManage: true,
+      isOwner: true,
+      sourceTaskStatus: 'running',
+    });
   });
 });
 

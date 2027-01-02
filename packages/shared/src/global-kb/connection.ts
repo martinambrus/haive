@@ -120,8 +120,9 @@ export async function resolveGlobalKbSettings(): Promise<GlobalKbSettings> {
     namespace: namespace || 'default',
     connectionString: secret.state === 'stored' ? secret.value || null : null,
     connectionStringUnreadable: secret.state === 'unreadable',
-    ollamaUrl: ollamaUrl || IN_STACK_OLLAMA_URL,
-    embedModel: embedModel || DEFAULT_EMBED_MODEL,
+    // Older saves can contain padding or only whitespace, which should use the defaults.
+    ollamaUrl: ollamaUrl?.trim() || IN_STACK_OLLAMA_URL,
+    embedModel: embedModel?.trim() || DEFAULT_EMBED_MODEL,
     embeddingDimensions,
     archiveRetentionDays,
   };
