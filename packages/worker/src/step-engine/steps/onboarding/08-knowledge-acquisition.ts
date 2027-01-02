@@ -1486,6 +1486,10 @@ function isGlobalTechCategory(category?: KbCategory): boolean {
   );
 }
 
+function omittedBody(entry: KbEntry): boolean {
+  return !entry.sections?.length && !(typeof entry.bodyPath === 'string' && entry.bodyPath.length);
+}
+
 function isGlobalCandidate(topic: Pick<KbEntry, 'category' | 'scope'>): boolean {
   return topic.scope === 'global' || isGlobalTechCategory(topic.category);
 }
@@ -2047,7 +2051,9 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       } = await resolveBodies(ctx.repoPath, [entry], notBefore);
       if (entry.bodyPath) counts[entry.id] = topic?.sections.length ?? 0;
       // A malformed suggestion must not prevent review of its siblings.
-      const facets = await promotionFacets(topic ?? entry).catch(failed);
+      const facets = omittedBody(entry)
+        ? null
+        : await promotionFacets(topic ?? entry).catch(failed);
       bodyReadFailed.push(!topic && facets === 'failed');
       globalTopics.push(facets === 'failed' ? facets : !!facets);
     }
@@ -2125,8 +2131,9 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             ? `${sections} from ${srcCount} source file${srcCount === 1 ? '' : 's'}`
             : sections;
         const decision = detected.__globalTopics?.[index];
-        const note =
-          decision === 'failed'
+        const note = omittedBody(e)
+          ? ' The agent supplied no body, so Haive cannot save this topic.'
+          : decision === 'failed'
             ? " The global check could not be completed. If selected, Haive will try to save this topic to this repository's knowledge base only."
             : '';
         return {
@@ -2256,7 +2263,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     if (bodyFailures.length > 0) {
       ctx.logger.warn(
         { count: bodyFailures.length, taskStepId: ctx.taskStepId },
-        'kb: staged body files could not be read; those entries were dropped',
+        'kb: entries with missing or unreadable bodies were dropped',
       );
     }
     const llmAvailable = entries.length > 0 || placements.length > 0 || updates.length > 0;
@@ -2284,9 +2291,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     let citationScanFailed = false;
     let formBodyFailed = false;
     const topicLabel = (entry: KbEntry) => `${codeLine(entry.title)} (${codeLine(entry.id)})`;
-    const unreadable = entryBodies.failures
-      .filter(({ item }) => selected.has(item.id))
-      .map(({ item }) => topicLabel(item));
+    const omitted: string[] = [];
+    const unreadable: string[] = [];
+    for (const { item } of entryBodies.failures) {
+      if (!selected.has(item.id)) continue;
+      if (omittedBody(item)) omitted.push(topicLabel(item));
+      else unreadable.push(topicLabel(item));
+    }
     for (const { item } of updateBodies.failures) unreadable.push(codeLine(item.title));
     const notSaved: string[] = [];
     await ensureDirNoFollow(ctx.repoPath, KB_DIR);
@@ -2861,6 +2872,9 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       notes.push(
         'A staged body could not be read during form preparation. Affected topics were not shared.',
       );
+    }
+    if (omitted.length) {
+      notes.push(`Haive has not saved ${omitted.join(', ')} because the agent supplied no body.`);
     }
     if (unreadable.length) {
       notes.push(`A staged body could not be read. Haive has not saved ${unreadable.join(', ')}.`);

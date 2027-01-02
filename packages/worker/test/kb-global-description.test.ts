@@ -241,6 +241,21 @@ describe('08 global entries and descriptions', () => {
     expect(retry.kbFileCount).toBe(2);
   });
 
+  it('distinguishes an omitted body from a failed read', async () => {
+    const output = { entries: [entry({ sections: [] })] };
+    const snapshot = { ...detected };
+    await knowledgeAcquisitionStep.prepareForm!(ctx(), snapshot, output);
+    const form = knowledgeAcquisitionStep.form!(ctx(), snapshot, output)!;
+    const out = await apply(output, {}, ctx(), snapshot);
+
+    expect(out.written).toEqual([]);
+    expect(out.degradedNote).toMatch(/not saved.*no-inline-svg.*no body/i);
+    expect(out.degradedNote).not.toMatch(/read|citation/i);
+    expect(form.fields[0]).toMatchObject({
+      options: [{ label: expect.stringMatching(/no body/i) }],
+    });
+  });
+
   it.each(['scan failure', 'deduplicated promotion'])(
     'protects a kept re-route from a later placement after a %s',
     async (reason) => {
