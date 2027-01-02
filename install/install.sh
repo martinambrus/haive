@@ -580,7 +580,7 @@ parse_release_manifest() {
 # A port is taken if `ss` lists a listener OR docker lists it as published. Both are asked:
 # under Docker Desktop (WSL, macOS) a published port lives in the engine's VM and `ss` does not
 # show it. Neither present means no probe: compose then reports the bind failure itself, which
-# is a worse message but not a wrong outcome. A published range matches on its first port only.
+# is a worse message but not a wrong outcome.
 port_in_use() {
   if command -v ss >/dev/null 2>&1; then
     ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$1\$" && return 0
@@ -588,7 +588,17 @@ port_in_use() {
   # Always also ask docker: under Docker Desktop (WSL, macOS) a published port lives in the
   # engine's VM, and the host's listener table does not show it.
   if command -v docker >/dev/null 2>&1; then
-    docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|[^0-9])$1->" && return 0
+    # Only the range before the arrow occupies host ports. A single port is its own upper bound.
+    docker ps --format '{{.Ports}}' 2>/dev/null | awk -F, -v port="$1" '
+      {
+        for (i = 1; i <= NF; i++) {
+          if (!match($i, /[0-9]+(-[0-9]+)?->/)) continue
+          n = split(substr($i, RSTART, RLENGTH - 2), bounds, "-")
+          if (bounds[1] <= port && port <= bounds[n]) found = 1
+        }
+      }
+      END { exit !found }
+    ' && return 0
   fi
   return 1
 }
@@ -1344,6 +1354,9 @@ if [ "$NO_START" -eq 1 ]; then
   say "--no-start: written but not booted. Start it with:  cd $INSTALL_DIR && ./haive up"
   exit 0
 fi
+
+# Both boot calls must use the .env for the install that passed the existing-data check.
+unset HAIVE_INSTALL_ID COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE
 
 step "Pulling images (this is the slow part)"
 # A pull failure is FATAL and named. It used to be swallowed by `|| true`, which turned the single
