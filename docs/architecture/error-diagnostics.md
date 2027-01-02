@@ -81,7 +81,7 @@ CLI invocation, mining, failed step, task and merge-halt display writes hide pat
 unsent dispatch and recap failures. It calls `scrubErrorPaths` with those roots and retains
 container paths such as `/etc/nginx/...` and `/mnt/ddev_config/...` so repair guidance
 remains useful. Bound-query sanitization still happens before conversion to display text.
-The initial step failure predicate and live fix-loop handoff use the original safe diagnosis.
+The initial step failure predicate uses the original safe diagnosis; fix-loop request events and both escalation gates scrub it through `scrubWorkerErrorPaths` before storage or excerpting.
 The worker scrubs failed rows, returned failures, agent-release messages and the `error_message`
 on a `done` fix-loop row, preserving the container paths recovery uses to reclassify it.
 Original errors remain available to structured logs and transport; historical rows are unchanged.

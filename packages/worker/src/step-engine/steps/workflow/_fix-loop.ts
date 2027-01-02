@@ -1,6 +1,7 @@
 import { finalizeAttempts, observeAttempts } from './_fix-attempts.js';
 import { readStepRole, STEP_ROLES } from '@haive/shared/step-outputs';
 import { loadRoleTaskPin } from '../../role-task-pin.js';
+import { scrubWorkerErrorPaths } from '../../../repo/stored-error.js';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { FIX_LOOP_ACTION_FIELD, type FormSchema } from '@haive/shared';
@@ -101,8 +102,11 @@ export function buildFixLoopEscalationSchema(
       {
         title: 'Latest diagnosis',
         body:
-          excerptDiagnosis(diagnosis, 1500, person ?? HUMAN_REJECT_SOURCES.has(sourceStepId)) ||
-          '(no diagnosis recorded)',
+          excerptDiagnosis(
+            scrubWorkerErrorPaths(diagnosis),
+            1500,
+            person ?? HUMAN_REJECT_SOURCES.has(sourceStepId),
+          ) || '(no diagnosis recorded)',
         defaultOpen: true,
       },
       ...guidanceSections(guidance),
@@ -141,7 +145,11 @@ export function buildOscillationEscalationSchema(
   cliOptions?: FixRoundCliOptions,
 ): FormSchema {
   const excerpt = (step: string, diagnosis: string, person?: boolean): string =>
-    excerptDiagnosis(diagnosis, 1500, person ?? HUMAN_REJECT_SOURCES.has(step));
+    excerptDiagnosis(
+      scrubWorkerErrorPaths(diagnosis),
+      1500,
+      person ?? HUMAN_REJECT_SOURCES.has(step),
+    );
   return {
     title: `Fix loop is oscillating between ${stepA} and ${stepB}`,
     description:
@@ -437,12 +445,14 @@ export async function recordFixLoopRequest(
     orderBy: [desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id)],
   });
   const { guidance, unfencedLegacy, ...rest } = req;
+  const diagnosis = scrubWorkerErrorPaths(req.diagnosis);
   await db.insert(schema.taskEvents).values({
     taskId,
     taskStepId: sourceTaskStepId,
     eventType: FIX_LOOP_REQUESTED,
     payload: {
       ...rest,
+      diagnosis,
       startEventId: start?.id ?? null,
       ...(guidance?.trim() ? { guidance } : {}),
       ...(HUMAN_REJECT_SOURCES.has(req.sourceStepId) && !unfencedLegacy
