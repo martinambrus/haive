@@ -121,6 +121,9 @@ function makeMockDb(state: MockState): Database {
           onConflictDoUpdate: async (_opts: unknown) => {
             state.inserts.push({ table: tableName, row: v });
           },
+          onConflictDoNothing: async () => {
+            state.inserts.push({ table: tableName, row: v });
+          },
           // Awaiting the builder itself (an insert that wants no rows back) has to record
           // too, or a write made that way is invisible to every assertion here.
           then: (onOk: (r: unknown) => unknown, onErr?: (e: unknown) => unknown) => {
@@ -723,5 +726,72 @@ it('builds a recap request that explicitly requires tools off', async () => {
     expect(request?.invokeOpts).toMatchObject({ disableTools: true, requireToolsOff: true });
   } finally {
     dispatch.mockRestore();
+  }
+});
+
+it('finalizes gate 3 with its prepared measurement in the accepted event', async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { gitExec } = await import('../src/repo/git-exec.js');
+  const helpers = await import('../src/step-engine/steps/onboarding/_helpers.js');
+  const { recordDeliveredSize } = await import('../src/step-engine/steps/workflow/_change-size.js');
+  const root = await mkdtemp(join(tmpdir(), 'runner-delivery-'));
+  const workspace = join(root, 'work');
+  await mkdir(workspace);
+  const git = async (args: string[]) =>
+    (
+      await gitExec(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], {
+        cwd: workspace,
+      })
+    ).stdout.trim();
+  try {
+    await git(['init', '-b', 'main']);
+    await writeFile(join(workspace, 'a.py'), 'x = 0\n');
+    await git(['add', '.']);
+    await git(['commit', '-m', 'base']);
+    await git(['checkout', '-b', 'work']);
+    await writeFile(join(workspace, 'a.py'), 'x = 0\ny = 1\n');
+    await git(['commit', '-am', 'change']);
+    const headCommit = await git(['rev-parse', 'HEAD']);
+    const setup = vi.spyOn(helpers, 'loadPreviousStepOutput').mockResolvedValue({
+      output: { worktreePath: workspace, baseBranch: 'main' },
+    } as never);
+    const state = freshState({ summaryLlmEnabled: false });
+    state.taskStepRow.stepId = '10-gate-3-commit';
+    state.taskStepRow.round = 0;
+    state.taskStepRow.rerunGeneration = 0;
+    const stepDef: StepDefinition = {
+      ...baseStep(),
+      metadata: { ...baseStep().metadata, id: '10-gate-3-commit' },
+      apply: async (ctx) => {
+        await recordDeliveredSize(ctx, workspace, { outcome: 'committed', headCommit });
+        return { committed: true, commitSha: headCommit };
+      },
+    };
+    const result = await advanceStep({
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: root,
+      workspacePath: workspace,
+      cliProviderId: 'prov-1',
+      stepDef,
+      providers: [makeProvider()],
+      deps: { enqueueCliInvocation: async () => {} },
+    });
+    setup.mockRestore();
+    expect(result.status).toBe('done');
+    const events = state.inserts.filter(({ row }) => row.eventType === 'change_size.delivered');
+    expect(events).toHaveLength(1);
+    expect(events[0]!.row.payload).toMatchObject({
+      accepted: true,
+      terminal: true,
+      outcome: 'committed',
+      headCommit,
+      measurement: { state: 'measured', result: { total: { net: 3 } } },
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

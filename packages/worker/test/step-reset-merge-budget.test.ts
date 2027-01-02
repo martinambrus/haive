@@ -45,6 +45,7 @@ describe('resetStepAndDownstream on a step whose merge retries ran out', () => {
         stepIndex: 4,
       };
       const stepWrites: Record<string, unknown>[] = [];
+      const events: any[] = [];
       const thenable = (value: unknown) => ({
         then: (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) =>
           Promise.resolve(value).then(res, rej),
@@ -72,6 +73,13 @@ describe('resetStepAndDownstream on a step whose merge retries ran out', () => {
             };
           },
         }),
+        insert: () => ({
+          values: (row: unknown) => ({
+            onConflictDoNothing: async () => {
+              events.push(row);
+            },
+          }),
+        }),
         delete: () => ({ where: () => thenable(undefined) }),
       };
       const db = {
@@ -88,6 +96,12 @@ describe('resetStepAndDownstream on a step whose merge retries ran out', () => {
         recovery,
       );
       expect(reset).toMatchObject({ downstreamReset: 1 });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        eventType: 'change_size.delivery_invalidated',
+        taskStepId: target.id,
+        payload: { version: 2, generation: 2, round: 0, outcome: 'invalidated', accepted: false },
+      });
       const patch = stepWrites[0]!;
       expect(patch.aiFixContext).toBe(recovery ? undefined : null);
       expect('applyReceipt' in patch).toBe(!recovery);

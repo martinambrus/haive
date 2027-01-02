@@ -162,7 +162,12 @@ const GOLDEN = {
       'REVIEW@1 pending g1',
       'AFTER@1 pending g1',
     ],
-    events: ['fix_loop.requested', 'fix_loop.started', 'step.retry'],
+    events: [
+      'fix_loop.requested',
+      'fix_loop.started',
+      'change_size.delivery_invalidated',
+      'step.retry',
+    ],
     jobs: ['advance-step TARGET@1 epoch+1'],
     extra: ['200'],
   },
@@ -177,7 +182,12 @@ const GOLDEN = {
       'REVIEW@1 pending g1 pause',
       'AFTER@1 pending g1',
     ],
-    events: ['fix_loop.requested', 'fix_loop.started', 'step.retry'],
+    events: [
+      'fix_loop.requested',
+      'fix_loop.started',
+      'change_size.delivery_invalidated',
+      'step.retry',
+    ],
     jobs: ['advance-step REVIEW@1 epoch+1'],
     extra: ['200'],
   },
@@ -191,7 +201,12 @@ const GOLDEN = {
         'AFTER@0 pending g1',
         'TARGET@1 pending g1',
       ],
-      events: ['fix_loop.requested', 'fix_loop.started', 'step.retry'],
+      events: [
+        'fix_loop.requested',
+        'fix_loop.started',
+        'change_size.delivery_invalidated',
+        'step.retry',
+      ],
       jobs: ['advance-step ABOVE@0 epoch+1'],
       extra: ['200'],
     },
@@ -204,7 +219,12 @@ const GOLDEN = {
         'AFTER@0 pending g1',
         'TARGET@1 pending g1',
       ],
-      events: ['fix_loop.requested', 'fix_loop.started', 'step.retry'],
+      events: [
+        'fix_loop.requested',
+        'fix_loop.started',
+        'change_size.delivery_invalidated',
+        'step.retry',
+      ],
       jobs: ['advance-step ABOVE@0 epoch+1'],
       extra: ['200'],
     },
@@ -217,7 +237,12 @@ const GOLDEN = {
         'AFTER@0 pending g1',
         'TARGET@1 pending g1',
       ],
-      events: ['fix_loop.requested', 'fix_loop.started', 'step.retry'],
+      events: [
+        'fix_loop.requested',
+        'fix_loop.started',
+        'change_size.delivery_invalidated',
+        'step.retry',
+      ],
       jobs: ['advance-step ABOVE@0 epoch+1'],
       extra: ['200'],
     },
@@ -233,7 +258,12 @@ const GOLDEN = {
       'REVIEW@1 done g0',
       'AFTER@1 failed g0',
     ],
-    events: ['fix_loop.requested', 'fix_loop.started', 'step.retry'],
+    events: [
+      'fix_loop.requested',
+      'fix_loop.started',
+      'change_size.delivery_invalidated',
+      'step.retry',
+    ],
     jobs: ['advance-step ABOVE@0 epoch+1'],
     extra: ['200'],
   },
@@ -459,8 +489,12 @@ describe.skipIf(!url)('Retry and Resume of a fix round on Postgres', () => {
           (r) =>
             `${role(r.stepId)}@${r.round} ${r.status} g${r.rerunGeneration}${r.formValues ? ' values' : ''}${r.pauseFormOnRetry ? ' pause' : ''}`,
         ),
+      // Events written in one transaction share its timestamp, so ties are ordered by type.
       events: events
-        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .sort(
+          (a, b) =>
+            a.createdAt.getTime() - b.createdAt.getTime() || a.eventType.localeCompare(b.eventType),
+        )
         .map((e) => e.eventType),
       jobs: h.queued
         .map((j) => {

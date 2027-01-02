@@ -464,8 +464,10 @@ inside the agent sandbox.
 `07a-code-simplify` records `changeSizeBefore` at detect and carries `changeSize.before`,
 `afterSimplify` and `afterFixup` in output. Each pass measures the diff against the frozen task
 fork point, not against the preceding pass. The fixup size stays explicitly unknown if it has
-not run. Measurements retain a base commit and a hash over ordered path/base/head byte hashes for the
-supported files read, including untracked working bytes. No source contents are stored.
+not run. Measurements retain a base commit and a canonical hash over sorted path/base/head byte hashes,
+including untracked working bytes and explicit entries for exclusions and coverage gaps. Committed
+measurements also bind base/head tree OIDs, so unread unsupported bytes remain identified by their
+tree pair. No source contents are stored.
 
 Versioned `change_size.measured` task events retain attempt evidence when output is reset. Their
 deterministic primary keys include task, step row, round, rerun generation, invocation, pass and
@@ -482,3 +484,15 @@ and before persistence, and `TaskCancelledError` passes through every catch with
 a partial measurement. Other measurement or retention failures leave an explicit unknown and
 do not change the simplifier result, its fixup routing or the step's success/failure. Reverting the implementation
 removes measurement writes; existing additive jsonb keys and event rows can remain harmlessly.
+
+Gate-3 delivery preparation uses the exact commit SHA returned by commit/recovery, never a later
+HEAD for a committed delivery. Parser initialization, writer reads and measurement share the 30 s
+wait deadline; late work cannot persist an event. Preparation remains unaccepted in memory until
+owned finalization writes the version-2 `change_size.delivered` envelope in its transaction.
+The server-safe `delivered-size` contract requires an explicit unknown reason and retains partial
+and approximate flags; these totals are observational and cannot enter complete/exact headlines.
+Deterministic event IDs bind task, epoch, step row, round, generation, outcome and delivery SHA; replay
+keeps the first record. Worker/API resets append a structural delivery invalidation in the reset
+transaction, preserving the old event. Latest terminal unknown/invalidation suppresses earlier
+measurements. Earlier unversioned delivered events have no measurement consumers and do not prove
+acceptance. See [Delivered change size](statistics.md#delivered-change-size) for eligibility.

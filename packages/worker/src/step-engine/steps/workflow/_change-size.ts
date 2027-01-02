@@ -1,4 +1,9 @@
-import { ToolOutputError } from '../../../tool-output-error.js';
+import {
+  unknownDelivery,
+  type DeliveredSize,
+  type DeliveryOutcome,
+} from '@haive/shared/delivered-size';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { createHash } from 'node:crypto';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -13,7 +18,7 @@ import {
 } from '@haive/shared/fs-safe';
 import type { ChangeSizeSet, FileTexts, ChangeSizeCounter } from '@haive/shared/change-size';
 import { TaskCancelledError, type StepContext } from '../../step-definition.js';
-import { gitExec, gitRun } from '../../../repo/git-exec.js';
+import { gitExec } from '../../../repo/git-exec.js';
 import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import { forkBaseOf } from '../../../repo/task-worktree.js';
 import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
@@ -36,6 +41,8 @@ export interface SizeMeasurement {
   /** Hash of the ordered path/base/head byte hashes; includes untracked working bytes. */
   diffHash?: string;
   eventId?: string;
+  baseTree?: string;
+  headTree?: string;
   /** An environment fault is not evidence about the tree; do not freeze it in an attempt row. */
   retryable?: true;
 }
@@ -152,7 +159,7 @@ export async function measureImplementationSize(
         '--',
       ]);
       const files: FileTexts[] = [];
-      const identities: unknown[] = [];
+      const identities: [string, ...unknown[]][] = [];
       let bytes = 0;
       const paths = new Map<string, boolean>();
       for (const path of [...(set?.files ?? []), ...changed.split('\0').filter(Boolean)]) {
@@ -192,14 +199,17 @@ export async function measureImplementationSize(
         ctx.throwIfCancelled();
         if (!safe) {
           files.push({ path, base: null, head: null });
+          identities.push([path, 'coverage-gap']);
           continue;
         }
         if (excludedChangeSizePath(path)) {
           files.push({ path, base: '', head: '' });
+          identities.push([path, 'excluded']);
           continue;
         }
         if (nestedPaths.has(path) || !changeSizeLanguage(path)) {
           files.push({ path, base: null, head: null });
+          identities.push([path, 'coverage-gap']);
           continue;
         }
         let base: string | null = null,
@@ -244,10 +254,25 @@ export async function measureImplementationSize(
         result.files.push({ path, size: null });
         result.total.nullFiles++;
       }
+      const trees = headCommit
+        ? {
+            baseTree: (await git(['rev-parse', '--verify', `${baseCommit}^{tree}`])).trim(),
+            headTree: (await git(['rev-parse', '--verify', `${headCommit}^{tree}`])).trim(),
+          }
+        : {};
       return {
         state: 'measured',
         baseCommit,
-        diffHash: hash(JSON.stringify(identities)),
+        ...trees,
+        diffHash: hash(
+          JSON.stringify([
+            trees,
+            identities.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+            result.files
+              .map((f) => [f.path, f.size === null ? 'gap' : 'measured'])
+              .sort(([a], [b]) => (a! < b! ? -1 : a! > b! ? 1 : 0)),
+          ]),
+        ),
         result,
       };
     } finally {
@@ -384,80 +409,155 @@ function inTime<T>(work: PromiseLike<T>, deadline: AbortSignal): Promise<T> {
   });
 }
 
-/** Appends one row per finished gate 3 pass: the final diff from the fork point, and who ran.
- * Recording only, so nothing but a task cancel reaches the caller. */
+const preparedDeliveries = new WeakMap<StepContext, DeliveredSize>();
+export const preparedDelivery = (ctx: StepContext) => preparedDeliveries.get(ctx);
+
+/** Prepare only. The owned terminal transition persists acceptance, never apply itself. */
 export async function recordDeliveredSize(
   ctx: StepContext,
   worktreePath: string,
-  committed: boolean,
+  delivery: { outcome: DeliveryOutcome; headCommit?: string | null },
   deadline: AbortSignal = AbortSignal.timeout(DELIVERED_SIZE_DEADLINE_MS),
-): Promise<void> {
-  const failed = (err: unknown, message: string) => {
-    if (err instanceof TaskCancelledError) throw err;
-    ctx.throwIfCancelled();
-    ctx.logger.warn({ err }, message);
-  };
-  try {
-    const ready = await availableCounter(ctx);
-    let headSha: string | null = null;
-    let measurement: SizeMeasurement;
-    try {
-      const signal = AbortSignal.any([ctx.signal, deadline]);
-      const git = async (args: string[]) => {
-        const result = await gitRun(worktreePath, args, undefined, { signal });
-        if (result.code !== 0)
-          throw new ToolOutputError(`git ${args.join(' ')} failed: ${result.stderr}`);
-        return result.stdout;
-      };
-      headSha = (await git(['rev-parse', '--verify', 'HEAD'])).trim();
-      // A commit staged the whole tree; without one, only a clean tree is what HEAD holds.
-      if (!committed && (await git(['--no-optional-locks', 'status', '--porcelain', '-uall']))) {
-        measurement = unknownSize('commit skipped');
-      } else {
-        measurement = await inTime(
-          measureImplementationSize({ ...ctx, signal }, worktreePath, undefined, {
-            headCommit: headSha,
-          }),
-          deadline,
-        );
-        const files = measurement.result?.files ?? [];
-        if (measurement.state === 'measured' && measurement.baseCommit === headSha)
-          measurement = unknownSize('no committed change');
-        else if (files.length > 0 && files.every((file) => !file.size))
-          measurement = unknownSize('No changed file could be measured.');
-      }
-    } catch (err) {
-      failed(err, 'Delivered change size could not be measured');
-      measurement = unknownSize();
-    }
-    ctx.throwIfCancelled();
-    if (deadline.aborted) measurement = unknownSize('Measurement exceeded its time limit.');
-    let writers: Awaited<ReturnType<typeof deliveredWriters>> | null = null;
-    try {
-      writers = await inTime(deliveredWriters(ctx), deadline);
-    } catch (err) {
-      failed(err, 'Delivered change size writers could not be read');
-    }
-    ctx.throwIfCancelled();
-    const insert = ctx.db.insert(schema.taskEvents).values({
+): Promise<DeliveredSize> {
+  const value = unknownDelivery(
+    {
       taskId: ctx.taskId,
       taskStepId: ctx.taskStepId,
-      eventType: 'change_size.delivered',
-      payload: {
-        ...(ready
-          ? {
-              counterVersion: ready.module.CHANGE_SIZE_VERSION,
-              ...ready.module.CHANGE_SIZE_DEPENDENCIES,
-            }
-          : {}),
-        headSha,
-        committed,
-        measurement,
-        writers,
-      },
+      generation: ctx.rerunGeneration ?? 0,
+      epoch: ctx.epoch ?? 0,
+      round: ctx.round,
+    },
+    delivery.outcome,
+    delivery.headCommit ?? null,
+  );
+  let boundedCtx = ctx;
+  const captureVersions = async () => {
+    const ready = await inTime(availableCounter(boundedCtx), deadline);
+    if (ready) {
+      value.counterVersion = ready.module.CHANGE_SIZE_VERSION;
+      Object.assign(value, ready.module.CHANGE_SIZE_DEPENDENCIES);
+    }
+  };
+  let skipMeasurement = false;
+  try {
+    ctx.throwIfCancelled();
+    const signal = AbortSignal.any([ctx.signal, deadline]);
+    boundedCtx = { ...ctx, signal };
+    const prefix = relUnder(ctx.repoPath, worktreePath);
+    if (!prefix) throw new Error('Integration worktree is unavailable.');
+    const opening = openDirNoFollow(ctx.repoPath, prefix);
+    const dir = await inTime(opening, deadline).catch((err: unknown) => {
+      // A descriptor that arrives after the deadline is closed, never left to the collector.
+      opening.then(
+        (late) => late.close().catch(() => {}),
+        () => {},
+      );
+      throw err;
     });
-    await inTime(insert, deadline);
+    try {
+      const git = async (args: string[]) =>
+        (
+          await inTime(
+            gitExec(args, {
+              cwd: `/proc/self/fd/${dir.fd}`,
+              env: STORED_OBJECTS_GIT_ENV,
+              signal,
+              timeout: CHANGE_SIZE_HOST_LIMITS.gitTimeoutMs,
+            }),
+            deadline,
+          )
+        ).stdout.trim();
+      if (delivery.outcome === 'committed') {
+        // Missing receipt SHA must remain unknown; HEAD is not a substitute.
+        if (!value.headCommit || !validOid(value.headCommit))
+          throw new Error('Delivered commit is unavailable.');
+      } else {
+        value.headCommit = await git(['rev-parse', '--verify', 'HEAD']);
+        if (await git(['--no-optional-locks', 'status', '--porcelain', '-uall'])) {
+          value.measurement = unknownSize('commit skipped');
+          skipMeasurement = true;
+        } else if (delivery.outcome === 'declined' || delivery.outcome === 'nothing_to_commit') {
+          const setup = await inTime(
+            loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup'),
+            deadline,
+          );
+          const base = forkBaseOf(setup?.output);
+          const fork = base
+            ? await inTime(
+                resolveForkPoint(`/proc/self/fd/${dir.fd}`, base, {
+                  head: value.headCommit!,
+                  signal,
+                  timeout: CHANGE_SIZE_HOST_LIMITS.gitTimeoutMs,
+                }),
+                deadline,
+              )
+            : null;
+          if (fork && fork !== value.headCommit) value.outcome = 'accepted_clean_tree';
+          else if (fork === value.headCommit) {
+            value.measurement = unknownSize('no committed change');
+            skipMeasurement = true;
+          }
+        }
+      }
+    } finally {
+      await inTime(dir.close(), deadline);
+    }
+    // Include lazy parser initialization in the same deadline as all other measurement work.
+    await captureVersions();
+    if (!skipMeasurement) {
+      const measurement = await inTime(
+        measureImplementationSize(boundedCtx, worktreePath, undefined, {
+          headCommit: value.headCommit!,
+        }),
+        deadline,
+      );
+      value.measurement = measurement;
+      if (
+        value.measurement.state === 'measured' &&
+        value.measurement.result?.files.length &&
+        value.measurement.result.files.every((file) => file.size === null)
+      )
+        value.measurement = {
+          ...measurement,
+          state: 'unknown',
+          reason: 'No changed file could be measured.',
+          files: measurement.result!.files,
+          result: undefined,
+        };
+      if (deadline.aborted) value.measurement = unknownSize('Measurement exceeded its time limit.');
+    }
   } catch (err) {
-    failed(err, 'Delivered change size could not be recorded');
+    if (err instanceof TaskCancelledError) throw err;
+    ctx.throwIfCancelled();
+    ctx.logger.warn(safeErrorDetails(err), 'Delivered change size unavailable');
+    // A skip already recorded why nothing was measured; a late fault after it changes nothing.
+    if (!skipMeasurement)
+      value.measurement = unknownSize(
+        deadline.aborted ? 'Measurement exceeded its time limit.' : 'Measurement unavailable.',
+      );
   }
+  ctx.throwIfCancelled();
+  if (!deadline.aborted && value.counterVersion === null) {
+    try {
+      await captureVersions();
+    } catch (err) {
+      ctx.throwIfCancelled();
+      ctx.logger.warn(safeErrorDetails(err), 'Delivered size counter versions unavailable');
+    }
+  }
+  if (!deadline.aborted) {
+    try {
+      value.writers = await inTime(deliveredWriters(ctx), deadline);
+    } catch (err) {
+      ctx.throwIfCancelled();
+      ctx.logger.warn(safeErrorDetails(err), 'Delivered size writers unavailable');
+    }
+  }
+  ctx.throwIfCancelled();
+  value.partial =
+    value.measurement.state === 'unknown' || (value.measurement.result?.total.nullFiles ?? 0) > 0;
+  value.approximate = value.measurement.result?.total.approximate ?? false;
+  value.unknownReason = value.measurement.state === 'unknown' ? value.measurement.reason! : null;
+  preparedDeliveries.set(ctx, value);
+  return value;
 }

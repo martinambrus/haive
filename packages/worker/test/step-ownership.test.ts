@@ -194,3 +194,61 @@ describe('non-terminal step writes preserve the frozen usage columns', () => {
     },
   );
 });
+
+describe('delivery finalization uses the existing ownership transaction', () => {
+  it('refuses a stale generation before inserting any delivery evidence', async () => {
+    const { db: base, seen } = mockDb([]);
+    const insert = vi.fn();
+    const db = {
+      ...base,
+      insert,
+      transaction: async (run: any) => run(base),
+    } as unknown as Database;
+    await expect(updateOwnedStep(db, 'step1', { status: 'done' }, 7)).rejects.toBeInstanceOf(
+      StepSupersededError,
+    );
+    expect(conditionValues(seen.where)).toContain(7);
+    expect(insert).not.toHaveBeenCalled();
+  });
+  it('does not commit the done transition when its delivery insert fails', async () => {
+    let committed = false;
+    const row = {
+      id: 'step1',
+      taskId: 'task1',
+      stepId: '10-gate-3-commit',
+      rerunGeneration: 7,
+      round: 0,
+      output: { committed: false },
+      endedAt: new Date(),
+    };
+    const { db: base } = mockDb([row]);
+    const tx = {
+      ...base,
+      insert: () => ({
+        values: () => ({
+          onConflictDoNothing: async () => {
+            throw new Error('transport failed');
+          },
+        }),
+      }),
+    };
+    const db = {
+      transaction: async (run: any) => {
+        const result = await run(tx);
+        committed = true;
+        return result;
+      },
+    } as unknown as Database;
+    const { unknownDelivery } = await import('@haive/shared/delivered-size');
+    await expect(
+      updateOwnedStep(
+        db,
+        row.id,
+        { status: 'done' },
+        7,
+        unknownDelivery({ taskId: 'task1', taskStepId: 'step1', generation: 7, round: 0 }),
+      ),
+    ).rejects.toThrow('transport failed');
+    expect(committed).toBe(false);
+  });
+});

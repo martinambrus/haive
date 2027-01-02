@@ -613,11 +613,26 @@ Insight revises remain outside the implementation fix cap and never write `fix_l
 
 ## Delivered change size
 
-Gate 3 appends a `change_size.delivered` task event when it finishes a pass as committed, "commit
-skipped" or "nothing to commit" (`recordDeliveredSize`, `_change-size.ts`); no chart reads it yet. It
-covers the diff from the task base's fork point to HEAD, so rounds do not add up and a reader takes the
-task's latest row, where `unknown` does not revive an older size. `writers` lists the task's started
-step runs, superseded and failed ones included; the diff is not split between them, and a null served
-model stays null. It does not cover per-round or per-issue sizes, hand edits (counted as the models'
-work), changes after gate 3, reverts, tasks from before it, or commits a reused branch already held.
-Unparseable files are counted in `nullFiles`, and a missing row is unknown.
+Gate 3 writes version-2 `change_size.delivered` task events with its owned terminal transition;
+apply only prepares the measurement (`recordDeliveredSize`, `_change-size.ts`). No chart reads it yet,
+and no measurement reader consumes the earlier unversioned events. The server-safe
+`@haive/shared/delivered-size` schema defines task, step row, generation, round, outcome, terminal
+acceptance and delivery time. A deterministic primary key also binds task epoch, outcome and delivered SHA;
+replays use on-conflict-do-nothing. The event and terminal update commit together under the existing
+ownership/generation fence. Database write failures roll back that transition; parser or Git failures
+instead produce an explicit unknown measurement and never prevent the commit.
+It covers the task fork point to the exact delivered commit (including recovered commits), with
+base/head tree OIDs and a canonical manifest hash including coverage gaps. Outcomes distinguish
+committed, accepted clean precommitted tree, declined, nothing to commit, approval required,
+insight continuation and unknown. Only committed and accepted clean tree outcomes with a delivered
+SHA and successful terminal transition are accepted. A clean skip can accept precommitted DAG work;
+a dirty skip cannot. Rounds do not add up. Worker and API resets append structural
+`change_size.delivery_invalidated` events in their reset transaction, retaining history. A reader
+must select the task's latest terminal outcome or invalidation before its reporting window; latest
+unknown or invalidated evidence suppresses older measurements. Missing rows and legacy events do not
+prove acceptance. Partial and approximate flags exclude incomplete totals from headline comparisons;
+unknown is never zero. `writers` retains the existing started-step snapshot, superseded and failed
+ones included, without splitting the diff or substituting a requested model for a null served model.
+It does not cover per-round or per-issue sizes, attribution of hand edits, changes after gate 3,
+implementation reverts, older tasks or commits a reused branch already held.
+A failed fork lookup leaves a clean skip declined or nothing to commit, since an unknown fork point does not prove a delivery.

@@ -4,17 +4,34 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { getTableName } from 'drizzle-orm';
+import { finalizeDelivery } from '@haive/shared/delivery-events';
 import { schema } from '@haive/database';
 import { gate3CommitStep } from './10-gate-3-commit.js';
-import { DELIVERED_SIZE_DEADLINE_MS, recordDeliveredSize } from './_change-size.js';
+import {
+  DELIVERED_SIZE_DEADLINE_MS,
+  recordDeliveredSize,
+  preparedDelivery,
+} from './_change-size.js';
 import { TaskCancelledError, type StepContext } from '../../step-definition.js';
 import { gitExec } from '../../../repo/git-exec.js';
+import * as classificationGit from '../../../repo/git-exec.js';
+import * as classificationFork from '../../../orchestrator/fork-point-personas.js';
 
-const state = vi.hoisted(() => ({ root: '', counterFails: false, onCount: () => {} }));
+const state = vi.hoisted(() => ({
+  root: '',
+  counterFails: false,
+  setupWait: undefined as undefined | (() => Promise<never>),
+  onCount: () => {},
+  onInitialize: () => {},
+  initializeWait: undefined as undefined | (() => Promise<never>),
+}));
 vi.mock('../onboarding/_helpers.js', () => ({
   loadPreviousStepOutput: async (_db: unknown, _task: string, step: string) =>
     step === '01-worktree-setup'
-      ? { output: { worktreePath: state.root, baseBranch: 'main' } }
+      ? state.setupWait
+        ? await state.setupWait()
+        : { output: { worktreePath: state.root, baseBranch: 'main' } }
       : null,
 }));
 vi.mock('@haive/shared/change-size', async (importOriginal) => {
@@ -22,7 +39,9 @@ vi.mock('@haive/shared/change-size', async (importOriginal) => {
   return {
     ...actual,
     initializeChangeSize: async () => {
+      if (state.initializeWait) return state.initializeWait();
       const count = await actual.initializeChangeSize();
+      state.onInitialize();
       return (...args: Parameters<typeof count>) => {
         if (state.counterFails) throw new Error('counter failed');
         state.onCount();
@@ -37,20 +56,22 @@ type Row = { eventType: string; taskStepId: string; payload: any };
 interface Fake {
   writerRows: unknown[];
   insightEvents: unknown[];
-  insertFails: boolean;
   writersSql: string[];
   writersRead?: () => Promise<unknown[]>;
-  insertWait?: () => Promise<void>;
 }
 
 function context() {
   const events: Row[] = [];
-  const fake: Fake = { writerRows: [], insightEvents: [], insertFails: false, writersSql: [] };
+  const fake: Fake = { writerRows: [], insightEvents: [], writersSql: [] };
   const select = () => {
     let table: unknown;
     const chain: Record<string, any> = {};
     const note = (condition: any) => {
-      if (table === schema.cliInvocations && condition)
+      if (
+        table &&
+        getTableName(table as typeof schema.cliInvocations) === 'cli_invocations' &&
+        condition
+      )
         fake.writersSql.push(dialect.sqlToQuery(condition).sql);
       return chain;
     };
@@ -63,9 +84,9 @@ function context() {
       limit: () => chain,
       then: (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
         Promise.resolve(
-          table === schema.cliInvocations
+          table && getTableName(table as typeof schema.cliInvocations) === 'cli_invocations'
             ? (fake.writersRead?.() ?? fake.writerRows)
-            : table === schema.taskEvents
+            : table && getTableName(table as typeof schema.taskEvents) === 'task_events'
               ? fake.insightEvents
               : [],
         ).then(resolve, reject),
@@ -89,12 +110,12 @@ function context() {
     },
     update: () => ({ set: () => ({ where: async () => undefined }) }),
     insert: () => ({
-      values: async (row: Row) => {
-        if (row.eventType !== 'change_size.delivered') return;
-        if (fake.insertFails) throw new Error('insert failed');
-        if (fake.insertWait) return fake.insertWait();
-        events.push(structuredClone(row));
-      },
+      values: (row: Row) => ({
+        onConflictDoNothing: async () => {
+          if (row.eventType !== 'change_size.delivered') return;
+          events.push(structuredClone(row));
+        },
+      }),
     }),
   };
   const cancel = new AbortController();
@@ -149,6 +170,9 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   state.counterFails = false;
+  state.setupWait = undefined;
+  state.initializeWait = undefined;
+  state.onInitialize = () => {};
   state.onCount = () => {};
   repositoryRoot = await mkdtemp(join(tmpdir(), 'delivered-size-'));
   await cp(template, repositoryRoot, { recursive: true });
@@ -162,119 +186,162 @@ afterEach(async () => {
 
 const change = () => writeFile(join(state.root, 'a.py'), 'x = 0\ny = 1\n');
 
-describe('delivered change size at gate 3', () => {
-  it('writes one row for the commit path, leaving a test file out of the net', async () => {
+// U1a controls: preparation is observational; only owned finalization accepts it.
+it('binds a recovered delivery instead of the current HEAD', async () => {
+  const { ctx } = context();
+  await change();
+  await commitAll();
+  const delivered = (await git(['rev-parse', 'HEAD'])).trim();
+  await writeFile(join(state.root, 'a.py'), 'x = 0\ny = 1\nz = 2\n');
+  await commitAll();
+  const captured = await recordDeliveredSize(ctx, state.root, {
+    outcome: 'committed',
+    headCommit: delivered,
+  } as never);
+  expect(captured).toMatchObject({
+    headCommit: delivered,
+    measurement: { state: 'measured', result: { total: { net: 3 } } },
+  });
+});
+it('does not publish an accepted delivery before the terminal transition', async () => {
+  const { ctx, events } = context();
+  await change();
+  await gate(ctx);
+  expect(events).toHaveLength(0);
+});
+
+describe('delivery preparation', () => {
+  it('binds the commit result and records tree identities without publishing acceptance', async () => {
     const { ctx, events } = context();
     await change();
-    expect((await gate(ctx)).committed).toBe(true);
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      taskStepId: 'step1',
-      payload: {
-        counterVersion: 1,
-        runtimeVersion: expect.any(String),
-        grammarPackageVersion: expect.any(String),
-        headSha: (await git(['rev-parse', 'HEAD'])).trim(),
-        committed: true,
-        measurement: { state: 'measured', result: { total: { net: 3 } } },
-        writers: [],
+    const output = await gate(ctx);
+    expect(output.committed).toBe(true);
+    const prepared = preparedDelivery(ctx)!;
+    expect(prepared).toMatchObject({
+      version: 2,
+      accepted: false,
+      terminal: false,
+      outcome: 'committed',
+      headCommit: output.commitSha,
+      measurement: {
+        state: 'measured',
+        result: { total: { net: 3 } },
+        baseTree: expect.stringMatching(/^[a-f0-9]{40}$/),
+        headTree: (await git(['rev-parse', 'HEAD^{tree}'])).trim(),
+        diffHash: expect.stringMatching(/^[a-f0-9]{64}$/),
       },
     });
-    await writeFile(join(state.root, 'tests/a.py'), 'x = 0\ny = 1\nz = 2\n');
-    await gate(ctx);
-    const { result } = events[1]!.payload.measurement;
-    expect(result.total.net).toBe(3);
-    expect(result.excluded).toContain('tests/a.py');
+    expect(events).toHaveLength(0);
   });
-
-  it('measures committed work on a clean tree, and calls HEAD at the fork point unknown', async () => {
-    const { ctx, events } = context();
-    expect((await gate(ctx, false)).message).toBe('commit skipped');
-    expect(events[0]!.payload.measurement).toEqual({
-      state: 'unknown',
-      reason: 'no committed change',
-    });
+  it('distinguishes a dirty decline from acceptance of a clean precommitted tree', async () => {
+    const { ctx } = context();
     await change();
+    await gate(ctx, false);
+    expect(preparedDelivery(ctx)).toMatchObject({
+      outcome: 'declined',
+      partial: true,
+      unknownReason: 'commit skipped',
+    });
     await commitAll();
     await gate(ctx, false);
-    expect(events[1]!.payload).toMatchObject({
-      committed: false,
-      measurement: { state: 'measured', result: { total: { net: 3 } } },
-    });
-    expect((await gate(ctx)).message).toBe('nothing to commit');
-    expect(events[2]!.payload).toMatchObject({
-      committed: false,
-      measurement: { state: 'measured', result: { total: { net: 3 } } },
+    expect(preparedDelivery(ctx)).toMatchObject({
+      outcome: 'accepted_clean_tree',
+      partial: false,
+      measurement: { result: { total: { net: 3 } } },
     });
   });
-
-  it('is unknown when the commit is skipped over a dirty tree', async () => {
-    const { ctx, events } = context();
-    await change();
-    await gate(ctx, false);
-    expect(events[0]!.payload.measurement).toEqual({ state: 'unknown', reason: 'commit skipped' });
-  });
-
   it('is unknown, never zero, when no changed file can be measured', async () => {
-    const { ctx, events } = context();
+    const { ctx } = context();
     await writeFile(join(state.root, 'main.rs'), 'fn main() {}\n');
     await gate(ctx);
-    expect(events[0]!.payload.measurement).toEqual({
-      state: 'unknown',
-      reason: 'No changed file could be measured.',
+    expect(preparedDelivery(ctx)).toMatchObject({
+      partial: true,
+      unknownReason: 'No changed file could be measured.',
+      measurement: {
+        state: 'unknown',
+        reason: 'No changed file could be measured.',
+        baseCommit: (await git(['rev-parse', 'main'])).trim(),
+        baseTree: (await git(['rev-parse', 'main^{tree}'])).trim(),
+        headTree: (await git(['rev-parse', 'HEAD^{tree}'])).trim(),
+        diffHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        files: [{ path: 'main.rs', size: null }],
+      },
+    });
+    expect(preparedDelivery(ctx)!.measurement.result?.total.net ?? null).toBeNull();
+    expect(preparedDelivery(ctx)!.measurement.result?.total.churn ?? null).toBeNull();
+  });
+  it('does not fail the commit when the counter fails', async () => {
+    const { ctx } = context();
+    state.counterFails = true;
+    await change();
+    expect((await gate(ctx)).committed).toBe(true);
+    expect(preparedDelivery(ctx)).toMatchObject({
+      unknownReason: 'Measurement unavailable.',
+      measurement: { state: 'unknown' },
     });
   });
-
-  it.each(['counter', 'insert'])(
-    'leaves the gate output as on success when the %s throws',
-    async (fault) => {
-      const { ctx, events, fake } = context();
-      await change();
-      if (fault === 'counter') state.counterFails = true;
-      else fake.insertFails = true;
-      const output = await gate(ctx);
-      const sha = (await git(['rev-parse', 'HEAD'])).trim();
-      expect(output).toEqual({
-        committed: true,
-        commitSha: sha,
-        message: 'feat: change',
-        credentialScan: { candidates: 0, omitted: 0, files: 1, incomplete: expect.anything() },
-      });
-      expect((await git(['status', '--porcelain'])).trim()).toBe('');
-      expect(events.map((e) => e.payload.measurement.state)).toEqual(
-        fault === 'counter' ? ['unknown'] : [],
-      );
-      expect(ctx.logger.warn).toHaveBeenCalled();
-    },
-  );
-
-  it('is unknown when its deadline has passed, before or during the measurement', async () => {
-    expect(DELIVERED_SIZE_DEADLINE_MS).toBe(30_000);
+  it('bounds initialization and measurement and never persists late work', async () => {
     const { ctx, events } = context();
     await change();
     await commitAll();
-    await recordDeliveredSize(ctx, state.root, true, AbortSignal.abort());
-    const late = new AbortController();
-    state.onCount = () => late.abort();
-    await recordDeliveredSize(ctx, state.root, true, late.signal);
-    expect(events.map((e) => e.payload.measurement)).toEqual(
-      Array(2).fill({ state: 'unknown', reason: 'Measurement exceeded its time limit.' }),
+    const headCommit = (await git(['rev-parse', 'HEAD'])).trim();
+    expect(DELIVERED_SIZE_DEADLINE_MS).toBe(30000);
+    const value = await recordDeliveredSize(
+      ctx,
+      state.root,
+      { outcome: 'committed', headCommit },
+      AbortSignal.abort(),
     );
+    expect(preparedDelivery(ctx)).toBe(value);
+    expect(value).toMatchObject({
+      unknownReason: 'Measurement exceeded its time limit.',
+      terminal: false,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(events).toEqual([]);
   });
-
-  it('propagates a task cancel and writes nothing', async () => {
+  it('propagates cancellation without acceptance', async () => {
     const { ctx, events, cancel } = context();
     await change();
     await commitAll();
     state.onCount = () => cancel.abort();
-    await expect(recordDeliveredSize(ctx, state.root, true)).rejects.toBeInstanceOf(
-      TaskCancelledError,
-    );
+    await expect(
+      recordDeliveredSize(ctx, state.root, {
+        outcome: 'committed',
+        headCommit: (await git(['rev-parse', 'HEAD'])).trim(),
+      }),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
+    expect(preparedDelivery(ctx)).toBeUndefined();
     expect(events).toEqual([]);
   });
+});
 
+it('a clean fork with no committed work remains nothing to commit', async () => {
+  const { ctx } = context();
+  await gate(ctx);
+  expect(preparedDelivery(ctx)).toMatchObject({
+    outcome: 'nothing_to_commit',
+    measurement: { state: 'unknown', reason: 'no committed change' },
+  });
+});
+it('a missing delivered SHA stays unknown without substituting HEAD', async () => {
+  const { ctx } = context();
+  await change();
+  await commitAll();
+  const captured = await recordDeliveredSize(ctx, state.root, {
+    outcome: 'committed',
+    headCommit: null,
+  });
+  expect(captured).toMatchObject({
+    headCommit: null,
+    partial: true,
+    measurement: { state: 'unknown' },
+  });
+});
+
+describe('retained delivery controls', () => {
   it('records who ran, keeping superseded runs apart and an unreported model null', async () => {
-    const { ctx, events, fake } = context();
+    const { ctx, fake } = context();
     const run = (provider: string, served: string | null, supersededAt: Date | null = null) => ({
       stepId: '07-phase-2-implement',
       provider,
@@ -291,7 +358,7 @@ describe('delivered change size at gate 3', () => {
     await change();
     await gate(ctx);
     const base = { stepId: '07-phase-2-implement', requested: 'asked' };
-    expect(events[0]!.payload.writers).toEqual([
+    expect(preparedDelivery(ctx)!.writers).toEqual([
       { ...base, provider: 'claude-code', served: 'm1', superseded: false, count: 2 },
       { ...base, provider: 'claude-code', served: 'm1', superseded: true, count: 1 },
       { ...base, provider: 'codex', served: null, superseded: false, count: 1 },
@@ -305,69 +372,75 @@ describe('delivered change size at gate 3', () => {
     expect(sql).not.toContain('superseded_at');
   });
 
-  it('writes no row when the gate asks for a new approval', async () => {
-    const { ctx, events, fake } = context();
-    fake.insightEvents = [{ payload: { version: 1, batchId: 'b', kind: 'verify_failed' } }];
-    await change();
-    expect((await gate(ctx)).approvalRequired).toBe(true);
-    expect(events).toEqual([]);
-  });
-
-  it('appends on a second pass and leaves the earlier row alone', async () => {
-    const { ctx, events } = context();
-    await change();
-    await gate(ctx);
-    const first = structuredClone(events[0]);
-    await writeFile(join(state.root, 'a.py'), 'x = 0\ny = 1\nz = 2\n');
-    await gate(ctx);
-    expect(events).toHaveLength(2);
-    expect(events[0]).toEqual(first);
-    expect(events[1]!.payload.measurement.result.total.net).toBe(6);
-  });
-
   it('measures what the commit holds, not what is left on disk', async () => {
-    const { ctx, events } = context();
+    const { ctx } = context();
     await git(['rm', '--cached', 'a.py']);
     await writeFile(join(state.root, '.gitignore'), 'a.py\n');
-    expect((await gate(ctx)).committed).toBe(true);
-    const committed = events[0]!.payload.measurement;
+    const output = await gate(ctx);
+    expect(output.committed).toBe(true);
+    const committed = preparedDelivery(ctx)!.measurement;
     expect(committed.state).toBe('measured');
-    expect(committed.result.total.net).toBeLessThan(0);
+    expect(committed.result?.total.net).toBeLessThan(0);
     await writeFile(join(state.root, 'tests/a.py'), 'x = 0\ny = 1\n');
     await writeFile(join(state.root, 'a.py'), 'x = 0\ny = 1\nz = 2\n');
-    await recordDeliveredSize(ctx, state.root, true);
-    expect(events[1]!.payload.measurement).toEqual(committed);
+    await recordDeliveredSize(ctx, state.root, {
+      outcome: 'committed',
+      headCommit: output.commitSha,
+    });
+    expect(preparedDelivery(ctx)!.measurement).toEqual(committed);
   });
 
-  it.each(['writersRead', 'insertWait'] as const)(
-    'returns the normal gate output when %s outlives the deadline',
-    async (wait) => {
-      const { ctx, events, fake } = context();
-      await change();
-      const deadline = new AbortController();
-      vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
-      let fail!: (err: Error) => void;
-      fake[wait] = () =>
-        new Promise<never>((_resolve, reject) => {
-          fail = reject;
-          setImmediate(() => deadline.abort());
-        });
-      const output = await gate(ctx);
-      expect(output).toMatchObject({
-        committed: true,
-        commitSha: (await git(['rev-parse', 'HEAD'])).trim(),
-        message: 'feat: change',
+  it('returns the normal gate output when writersRead outlives the deadline', async () => {
+    const { ctx, events, fake } = context();
+    await change();
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    let fail!: (err: Error) => void;
+    fake.writersRead = () =>
+      new Promise<never>((_resolve, reject) => {
+        fail = reject;
+        setImmediate(() => deadline.abort());
       });
-      expect(ctx.logger.warn).toHaveBeenCalled();
-      expect(events.map((e) => [e.payload.measurement.state, e.payload.writers])).toEqual(
-        wait === 'writersRead' ? [['measured', null]] : [],
-      );
-      // vitest fails the run on an unhandled rejection.
-      fail(new Error('late failure'));
-      await new Promise((resolve) => setImmediate(resolve));
-    },
-    10_000,
-  );
+    const output = await gate(ctx);
+    expect(output).toMatchObject({
+      committed: true,
+      commitSha: (await git(['rev-parse', 'HEAD'])).trim(),
+      message: 'feat: change',
+    });
+    expect(ctx.logger.warn).toHaveBeenCalled();
+    const prepared = preparedDelivery(ctx)!;
+    expect(prepared).toMatchObject({
+      terminal: false,
+      accepted: false,
+      writers: null,
+      unknownReason: null,
+      measurement: { state: 'measured', result: { total: { net: 3 } } },
+    });
+    await finalizeDelivery(
+      ctx.db,
+      {
+        id: ctx.taskStepId,
+        taskId: ctx.taskId,
+        stepId: '10-gate-3-commit',
+        rerunGeneration: 0,
+        round: 0,
+        output,
+        endedAt: new Date(),
+      },
+      prepared,
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]!.payload).toMatchObject({
+      accepted: true,
+      terminal: true,
+      headCommit: output.commitSha,
+      measurement: { state: 'measured', result: { total: { net: 3 } } },
+      writers: null,
+    });
+    // vitest fails the run on an unhandled rejection.
+    fail(new Error('late failure'));
+    await new Promise((resolve) => setImmediate(resolve));
+  }, 10_000);
 
   it('appends no row when a cancel arrives during the writers read', async () => {
     const { ctx, events, fake, cancel } = context();
@@ -377,9 +450,316 @@ describe('delivered change size at gate 3', () => {
       cancel.abort();
       return [];
     };
-    await expect(recordDeliveredSize(ctx, state.root, true)).rejects.toBeInstanceOf(
-      TaskCancelledError,
-    );
+    await expect(
+      recordDeliveredSize(ctx, state.root, {
+        outcome: 'committed',
+        headCommit: (await git(['rev-parse', 'HEAD'])).trim(),
+      }),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
+    expect(preparedDelivery(ctx)).toBeUndefined();
     expect(events).toEqual([]);
   });
 });
+
+it('recovers the landed commit when HEAD has advanced and finalizes that commit size', async () => {
+  const { ctx, events } = context();
+  await change();
+  await git(['add', '-A']);
+  await gitExec(
+    ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'delivered'],
+    {
+      cwd: state.root,
+      env: { GIT_REFLOG_ACTION: 'gate3-commit-recovered' },
+    },
+  );
+  const delivered = (await git(['rev-parse', 'HEAD'])).trim();
+  await writeFile(join(state.root, 'a.py'), 'x = 0\ny = 1\nz = 2\n');
+  await commitAll();
+  expect((await git(['rev-parse', 'HEAD'])).trim()).not.toBe(delivered);
+  const receipts = await import('../../apply-receipt.js');
+  vi.spyOn(receipts, 'withReceipt').mockResolvedValueOnce({
+    id: 'recovered',
+    kind: 'gate3-commit',
+    result: null,
+    input: JSON.stringify({
+      generation: 0,
+      message: 'delivered',
+      verificationStamp: null,
+      excludedRepositories: [],
+      credentialScan: { hits: [], omitted: 0, files: 1, incomplete: [] },
+    }),
+  } as never);
+  const output = await gate(ctx);
+  expect(output.commitSha).toBe(delivered);
+  expect(preparedDelivery(ctx)).toMatchObject({
+    headCommit: delivered,
+    measurement: { state: 'measured', result: { total: { net: 3 } } },
+  });
+  await finalizeDelivery(
+    ctx.db,
+    {
+      id: ctx.taskStepId,
+      taskId: ctx.taskId,
+      stepId: '10-gate-3-commit',
+      rerunGeneration: 0,
+      round: 0,
+      output,
+      endedAt: new Date(),
+    },
+    preparedDelivery(ctx),
+  );
+  expect(events).toHaveLength(1);
+  expect(events[0]!.payload).toMatchObject({
+    accepted: true,
+    headCommit: delivered,
+    measurement: { state: 'measured', result: { total: { net: 3 } } },
+  });
+});
+
+describe('delivery classification independent of measurement', () => {
+  it.each(['parser timeout', 'directory open', 'counter'] as const)(
+    'accepts a clean precommitted tree with unknown size after %s fails',
+    async (fault) => {
+      const { ctx, events } = context();
+      await change();
+      await commitAll();
+      const headCommit = (await git(['rev-parse', 'HEAD'])).trim();
+      vi.resetModules();
+      const { recordDeliveredSize: record } = await import('./_change-size.js');
+      const deadline = new AbortController();
+      if (fault === 'parser timeout') {
+        state.initializeWait = () => {
+          deadline.abort();
+          return new Promise<never>(() => {});
+        };
+      } else if (fault === 'directory open') {
+        const fs = await import('@haive/shared/fs-safe');
+        const open = fs.openDirNoFollow;
+        let initialized = false;
+        state.onInitialize = () => {
+          initialized = true;
+        };
+        vi.spyOn(fs, 'openDirNoFollow').mockImplementation((...args) => {
+          if (initialized) throw new Error('measurement directory unavailable');
+          return open(...args);
+        });
+      } else state.counterFails = true;
+      const prepared = await record(
+        ctx,
+        state.root,
+        { outcome: 'nothing_to_commit' },
+        deadline.signal,
+      );
+      expect(prepared).toMatchObject({
+        outcome: 'accepted_clean_tree',
+        headCommit,
+        measurement: { state: 'unknown' },
+        partial: true,
+        unknownReason: expect.any(String),
+      });
+      await finalizeDelivery(
+        ctx.db,
+        {
+          id: ctx.taskStepId,
+          taskId: ctx.taskId,
+          stepId: '10-gate-3-commit',
+          rerunGeneration: 0,
+          round: 0,
+          output: { committed: false, commitSha: null, message: 'nothing to commit' },
+          endedAt: new Date(),
+        },
+        prepared,
+      );
+      expect(events[0]!.payload).toMatchObject({
+        accepted: true,
+        headCommit,
+        measurement: { state: 'unknown' },
+      });
+    },
+  );
+  it('keeps a clean fork point unaccepted even when the counter fails', async () => {
+    const { ctx, events } = context();
+    state.counterFails = true;
+    await gate(ctx);
+    const prepared = preparedDelivery(ctx)!;
+    expect(prepared.outcome).toBe('nothing_to_commit');
+    await finalizeDelivery(
+      ctx.db,
+      {
+        id: ctx.taskStepId,
+        taskId: ctx.taskId,
+        stepId: '10-gate-3-commit',
+        rerunGeneration: 0,
+        round: 0,
+        output: { committed: false },
+        endedAt: new Date(),
+      },
+      prepared,
+    );
+    expect(events[0]!.payload).toMatchObject({
+      accepted: false,
+      outcome: 'nothing_to_commit',
+      measurement: { state: 'unknown' },
+    });
+  });
+});
+
+it.each(['fork lookup', 'setup read'] as const)(
+  'returns the normal gate output when the %s outlives the deadline',
+  async (read) => {
+    const { ctx } = context();
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const wait = () => {
+      setImmediate(() => deadline.abort());
+      return new Promise<never>(() => {});
+    };
+    let classificationReady = false;
+    const exec = classificationGit;
+    const originalGit = exec.gitExec;
+    vi.spyOn(exec, 'gitExec').mockImplementation(async (args, opts) => {
+      const result = await originalGit(args, opts);
+      if (args.includes('-uall')) {
+        classificationReady = true;
+        if (read === 'setup read') state.setupWait = wait;
+      }
+      return result;
+    });
+    if (read === 'fork lookup') {
+      const fork = classificationFork;
+      const original = fork.resolveForkPoint;
+      vi.spyOn(fork, 'resolveForkPoint').mockImplementation((cwd, base, opts) =>
+        classificationReady ? wait() : original(cwd, base, opts),
+      );
+    }
+    const output = await gate(ctx, false);
+    expect(output).toMatchObject({ committed: false, commitSha: null });
+    expect(preparedDelivery(ctx)).toMatchObject({
+      outcome: 'declined',
+      measurement: { state: 'unknown' },
+      unknownReason: 'Measurement exceeded its time limit.',
+    });
+  },
+);
+
+it.each(['declined', 'nothing_to_commit'] as const)(
+  'keeps %s unaccepted on a clean tree when the fork lookup fails',
+  async (outcome) => {
+    const { ctx, events } = context();
+    await change();
+    await commitAll();
+    const fork = await import('../../../orchestrator/fork-point-personas.js');
+    vi.spyOn(fork, 'resolveForkPoint').mockResolvedValue(null);
+    // Use this module instance after the parser-failure controls reset the module cache.
+    const { recordDeliveredSize: record } = await import('./_change-size.js');
+    const prepared = await record(ctx, state.root, { outcome });
+    expect(prepared.outcome).toBe(outcome);
+    await finalizeDelivery(
+      ctx.db,
+      {
+        id: ctx.taskStepId,
+        taskId: ctx.taskId,
+        stepId: '10-gate-3-commit',
+        rerunGeneration: 0,
+        round: 0,
+        output: { committed: false, commitSha: null, message: 'commit skipped' },
+        endedAt: new Date(),
+      },
+      prepared,
+    );
+    expect(events[0]!.payload).toMatchObject({ outcome, accepted: false, terminal: true });
+  },
+);
+
+it('returns at the deadline when the directory open stalls, and closes a late descriptor', async () => {
+  const { ctx } = context();
+  await change();
+  await commitAll();
+  const fs = await import('@haive/shared/fs-safe');
+  type Held = Awaited<ReturnType<typeof fs.openDirNoFollow>>;
+  let release: (dir: Held) => void = () => {};
+  const close = vi.fn(async () => {});
+  vi.spyOn(fs, 'openDirNoFollow').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }) as ReturnType<typeof fs.openDirNoFollow>,
+  );
+  const { recordDeliveredSize: record } = await import('./_change-size.js');
+  const deadline = new AbortController();
+  const pending = record(ctx, state.root, { outcome: 'nothing_to_commit' }, deadline.signal);
+  deadline.abort();
+  expect(await pending).toMatchObject({
+    outcome: 'nothing_to_commit',
+    measurement: { state: 'unknown' },
+    unknownReason: 'Measurement exceeded its time limit.',
+  });
+  release({ fd: -1, close } as unknown as Held);
+  await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+});
+
+it('keeps the skip reason when the counter initialization outlives the deadline', async () => {
+  const { ctx } = context();
+  await change();
+  vi.resetModules();
+  const { recordDeliveredSize: record } = await import('./_change-size.js');
+  const deadline = new AbortController();
+  state.initializeWait = () => {
+    deadline.abort();
+    return new Promise<never>(() => {});
+  };
+  try {
+    const prepared = await record(ctx, state.root, { outcome: 'declined' }, deadline.signal);
+    expect(prepared).toMatchObject({
+      outcome: 'declined',
+      measurement: { state: 'unknown' },
+      unknownReason: 'commit skipped',
+    });
+  } finally {
+    // This module instance holds the initialization that never settles; later tests get a fresh one.
+    vi.resetModules();
+  }
+});
+
+it.each(['dirty skip', 'clean fork', 'counter failure', 'directory failure'] as const)(
+  'retains writers and counter versions for %s',
+  async (path) => {
+    const { ctx, fake } = context();
+    fake.writerRows = [
+      {
+        stepId: '07-phase-2-implement',
+        provider: 'codex',
+        identity: { requested: 'asked', served: 'served' },
+        supersededAt: null,
+      },
+    ];
+    const { recordDeliveredSize: record } = await import('./_change-size.js');
+    if (path === 'dirty skip') await change();
+    if (path === 'counter failure') {
+      await change();
+      await commitAll();
+      state.counterFails = true;
+    }
+    if (path === 'directory failure') {
+      const fs = await import('@haive/shared/fs-safe');
+      vi.spyOn(fs, 'openDirNoFollow').mockRejectedValue(new Error('directory unavailable'));
+    }
+    const value = await record(ctx, state.root, { outcome: 'declined' });
+    expect(value).toMatchObject({
+      outcome: path === 'counter failure' ? 'accepted_clean_tree' : 'declined',
+      counterVersion: expect.any(Number),
+      runtimeVersion: expect.any(String),
+      grammarPackageVersion: expect.any(String),
+      writers: [
+        {
+          stepId: '07-phase-2-implement',
+          provider: 'codex',
+          requested: 'asked',
+          served: 'served',
+          superseded: false,
+          count: 1,
+        },
+      ],
+    });
+  },
+);

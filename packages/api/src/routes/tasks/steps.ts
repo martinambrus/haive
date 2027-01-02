@@ -1,3 +1,4 @@
+import { invalidateDeliveries } from '@haive/shared/delivery-events';
 import { knowledgeRetry } from '@haive/shared/knowledge-paths';
 import { isRenameBackup, pendingDatabaseRestore } from '@haive/shared/database-restore';
 import {
@@ -481,6 +482,7 @@ export async function resetRowsForRerun(
   }
   await supersedeClaimParks(tx, taskId, held);
   await keepLegacyUploadImport(tx, taskId, held);
+  await invalidateDeliveries(tx, taskId, held, now.toISOString());
   for (const r of held) {
     const recheck = r.id === opts.retryId ? migrationToRecheck(r) : null;
     const preserveGeneration = opts.preserveGuards && r.guardState != null;

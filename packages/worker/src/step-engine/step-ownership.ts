@@ -1,3 +1,5 @@
+import { finalizeDelivery } from '@haive/shared/delivery-events';
+import type { DeliveredSize } from '@haive/shared/delivered-size';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { and, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
@@ -69,9 +71,12 @@ export function runFencedPass<T>(
 function withPassFence<T>(
   db: Database | DbHandle,
   write: (handle: Database | DbHandle, fence: PassFence | undefined) => Promise<T>,
+  forceTransaction = false,
 ): Promise<T> {
   const fence = passFence.getStore();
-  return fence ? db.transaction((tx) => write(tx, fence)) : write(db, undefined);
+  return fence || forceTransaction
+    ? db.transaction((tx) => write(tx, fence))
+    : write(db, undefined);
 }
 
 /** Read FOR SHARE after the row is taken: a Retry takes the step rows before the task, so this order
@@ -116,24 +121,31 @@ export async function updateOwnedStep(
   id: string,
   patch: PgUpdateSetSource<typeof schema.taskSteps>,
   expectedGeneration?: number,
+  delivery?: DeliveredSize,
 ): Promise<TaskStepRow> {
-  return withPassFence(db, async (handle, fence) => {
-    const [row] = await handle
-      .update(schema.taskSteps)
-      .set(stepPatch(patch))
-      .where(
-        and(
-          owned(id),
-          expectedGeneration == null
-            ? undefined
-            : eq(schema.taskSteps.rerunGeneration, expectedGeneration),
-        ),
-      )
-      .returning();
-    if (!row || !(await passHoldsTask(handle, row.taskId, fence)))
-      throw new StepSupersededError(id);
-    return row;
-  });
+  return withPassFence(
+    db,
+    async (handle, fence) => {
+      const [row] = await handle
+        .update(schema.taskSteps)
+        .set(stepPatch(patch))
+        .where(
+          and(
+            owned(id),
+            expectedGeneration == null
+              ? undefined
+              : eq(schema.taskSteps.rerunGeneration, expectedGeneration),
+          ),
+        )
+        .returning();
+      if (!row || !(await passHoldsTask(handle, row.taskId, fence)))
+        throw new StepSupersededError(id);
+      if (patch.status === 'done')
+        await finalizeDelivery(handle, row, delivery, fence?.epoch ?? delivery?.epoch ?? 0);
+      return row;
+    },
+    patch.status === 'done' && delivery !== undefined,
+  );
 }
 
 /** Attempt notes accumulate atomically, each its own markdown paragraph; an explicit reset clears
