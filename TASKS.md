@@ -171,6 +171,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1088 · Parked audit bundle: step output sanitization
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:01Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T673 item 5 (the implementation summary strips fences with a hand-rolled regex instead of `scanFences`, so a fenced example can appear as the summary); T641 item 5 (a `fixLoopOnError` step's `done` row keeps an unscrubbed diagnosis that can show an internal storage path).
+
 ### T1087 · Parked audit bundle: DDEV recovery decisions
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:51Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
@@ -4194,7 +4200,7 @@ From #1181 (updater reads the bundle), reviews in `.claude/tmp/codex-run/RBR-S/r
 
 ### T673 · FNF[next-round-cli] · fix-loop next-round CLI choice lows, after #1175 (+9)
 
-status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change); item 9 owed live check still open: the 2026-11-16 capped run had no fix-loop escalation · kind: fix · found: #1175 reviews 2026-11-14 · priority: P4 · items 7, 2 taken in T1063 (parked audit)
+status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change); item 9 owed live check still open: the 2026-11-16 capped run had no fix-loop escalation · kind: fix · found: #1175 reviews 2026-11-14 · priority: P4 · items 7, 2 taken in T1063 (parked audit) · item 5 taken in T1088 (parked audit)
 
 Reviews in `.claude/tmp/codex-run/NRC-S/`.
 
@@ -4691,7 +4697,7 @@ PRE-EXISTING unless marked. Worker unless named.
 
 ### T641 · FNF[stored-failure-paths] · raw storage paths persist in stored failure text (+5)
 
-status: parked (items 1-2 resolved 2026-11-15 in #1196; the rest parked: diminishing returns (2026-11-15, owner rule: trivial lows park)) · kind: fix · found: #1126 driver and review 2026-11-13 · priority: P3
+status: parked (items 1-2 resolved 2026-11-15 in #1196; the rest parked: diminishing returns (2026-11-15, owner rule: trivial lows park)) · kind: fix · found: #1126 driver and review 2026-11-13 · priority: P3 · item 5 taken in T1088 (parked audit)
 PRE-EXISTING. Worker unless named.
 
 1. Consequential: `queues/cli-exec/handlers.ts` ~:468 stores `safeErrorMessage(err)` in `cli_invocations.error_message` and the mining row; a filesystem failure (now thrown by the sandbox boundaries on EACCES/EIO/EMFILE) carries the worker storage path `/var/lib/haive/repos/<userId>/<repoId>`, shown in the task UI. Route filesystem failures through `scrubErrorPaths` there (error-diagnostics.md rule).
