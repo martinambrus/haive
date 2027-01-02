@@ -211,13 +211,42 @@ describe('08 global entries and descriptions', () => {
     await mkdir(path.dirname(path.join(repo, bodyPath)), { recursive: true });
     await writeFile(path.join(repo, bodyPath), '## Rule\n\nFirst update.\n');
     const update = { path: 'old.md', title: 'First', bodyPath };
-    const out = await apply({ updates: [update, { ...local, path: 'old.md' }] });
+    const out = await apply({ updates: [update, update] });
 
     expect(await readFile(path.join(kb, 'old.md'), 'utf8')).toContain('First update.');
     expect(out.degradedNote).toMatch(/second update.*old\.md/i);
     expect(out.degradedNote).not.toMatch(/not saved/i);
     await expect(readFile(path.join(repo, bodyPath))).rejects.toMatchObject({ code: 'ENOENT' });
   });
+
+  it.each([
+    ['ARCHITECTURE', 'Second'],
+    ['API_REFERENCE', 'First'],
+    ['API_REFERENCE', 'Second'],
+  ])(
+    'keeps a second update with a different destination or body (%s, %s)',
+    async (canonical, text) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      await writeFile(path.join(kb, 'old.md'), '# Original');
+      const bodyPath = '.haive/kb-draft/second.md';
+      await mkdir(path.dirname(path.join(repo, bodyPath)), { recursive: true });
+      const body = '## Rule\n\n' + text + '\n';
+      await writeFile(path.join(repo, bodyPath), body);
+      const update = { path: 'old.md', title: 'Page' };
+      const out = await apply({
+        updates: [
+          { ...update, canonical: 'ARCHITECTURE', sections: [{ heading: 'Rule', body: 'First' }] },
+          { ...update, canonical, bodyPath },
+        ],
+      });
+
+      expect(out.written).toHaveLength(1);
+      expect(await readFile(path.join(kb, 'ARCHITECTURE.md'), 'utf8')).toContain('First');
+      expect.soft(out.degradedNote).toMatch(/not saved.*old\.md.*another update/i);
+      expect(await readFile(path.join(repo, bodyPath), 'utf8')).toBe(body);
+    },
+  );
 
   it.each(['updates', 'placements'])(
     'completes interrupted %s only for identical bytes',

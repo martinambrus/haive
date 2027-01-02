@@ -2428,6 +2428,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       if ((await lstatNoFollow(ctx.repoPath, `${KB_DIR}/${p}`)) === null)
         removedPaths.push(`${KB_DIR}/${p}`);
     }
+    const savedUpdates = new Map<string, { dest: string; content: string }>();
     for (const u of updates) {
       const src = existingByPath.get(existingKbKey(u.path));
       if (!src) {
@@ -2447,10 +2448,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         blocked('the page is reserved for a move');
         continue;
       }
-      if (handledSrc.has(src.relPath)) {
-        if (mergedRemoved.includes(src.relPath))
-          blocked('the page was already merged into another page');
-        else notes.push(`Haive skipped a second update to ${codeLine(src.relPath)}.`);
+      if (mergedRemoved.includes(src.relPath)) {
+        blocked('the page was already merged into another page');
         continue;
       }
       if (dest !== src.relPath && takenDest.has(dest) && rerouteSources.has(dest)) {
@@ -2465,6 +2464,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           sections: u.sections,
           sourceFiles: u.sourceFiles,
         });
+        if (handledSrc.has(src.relPath)) {
+          const prior = savedUpdates.get(src.relPath);
+          if (prior?.dest === dest && prior.content === content)
+            notes.push(`Haive skipped a second update to ${codeLine(src.relPath)}.`);
+          else blocked('another update already targeted this page');
+          continue;
+        }
         const personEdits = carries(dest, src.relPath, ...(u.mergedFrom ?? []).map(existingKbKey));
         if (dest === src.relPath) {
           await writeNoted(ctx, `${KB_DIR}/${dest}`, content, '08', 'replace-atomic', personEdits);
@@ -2473,6 +2479,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           continue;
         }
         handledSrc.add(src.relPath);
+        savedUpdates.set(src.relPath, { dest, content });
         // Recorded as soon as it is on disk: a deletion below that throws must not leave it unstaged.
         written.push({ id: src.relPath, filePath: destPath, source: 'updated' });
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
