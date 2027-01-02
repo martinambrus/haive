@@ -853,7 +853,7 @@ export function CliStreamViewer({
           in the transcript above it. Deliberately a sibling of the output box rather than a
           member of the header row — that makes it tab-independent for free, and keeps it in
           the cleanOnly split column, whose header is hidden. */}
-      {!isReplay && steerable && (
+      {!isReplay && startedAt != null && steerable && (
         <SteerComposer disabled={state !== 'connected'} onSend={sendSteer} />
       )}
     </div>

@@ -9,15 +9,27 @@ vi.mock('react', async (importOriginal) => {
   return {
     ...(await importOriginal<typeof import('react')>()),
     ...reactHooks,
-    useState: (initial: unknown) =>
-      reactHooks.useState(initial === 'connecting' ? 'connected' : initial),
+    useState: (initial: unknown) => {
+      const slot = net.stateSlot++;
+      return reactHooks.useState(
+        net.steering && slot === 6 ? true : initial === 'connecting' ? 'connected' : initial,
+      );
+    },
   };
 });
 vi.mock('@xterm/xterm', () => ({ Terminal: class {} }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class {} }));
 vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
 vi.mock('@xterm/addon-clipboard', () => ({ ClipboardAddon: class {} }));
-const net = vi.hoisted(() => ({ post: vi.fn() }));
+const net = vi.hoisted(() => ({ post: vi.fn(), steering: false, stateSlot: 0 }));
+vi.mock('@/lib/use-pending-cli-copy', () => ({
+  usePendingCliCopy: () => ({
+    provider: null,
+    pendingChars: 0,
+    copied: false,
+    copyPending: () => {},
+  }),
+}));
 vi.mock('@/lib/api-client', () => ({
   api: { post: net.post },
   apiWebSocketUrl: (path: string) => path,
@@ -29,7 +41,11 @@ const notices = (view: Renderer) => findAll(view.tree(), (h) => h.props.role ===
 const settle = async (view: Renderer) => {
   for (let i = 0; i < 3; i += 1) await view.flush();
 };
-beforeEach(() => net.post.mockReset());
+beforeEach(() => {
+  net.post.mockReset();
+  net.steering = false;
+  net.stateSlot = 0;
+});
 
 describe('CliStreamViewer empty Stop result (#395)', () => {
   it.each([
@@ -95,4 +111,22 @@ describe('CliStreamViewer think body cost', () => {
     expect(shown.includes(body)).toBe(true);
     expect(shown.includes(`${body}\n`)).toBe(false);
   });
+});
+
+it('offers steering only once the invocation has started', () => {
+  net.steering = true;
+  let startedAt: string | null = null;
+  const view = createRenderer(() => {
+    net.stateSlot = 0;
+    return <CliStreamViewer taskId="t1" invocationId="i1" startedAt={startedAt} />;
+  });
+  const composers = () =>
+    findAll(
+      view.tree(),
+      (h) => h.tag === 'input' && h.props.placeholder === 'Send a message to the agent…',
+    );
+  expect(composers()).toHaveLength(0);
+  startedAt = '2026-01-01T00:00:00Z';
+  view.draw();
+  expect(composers()).toHaveLength(1);
 });
