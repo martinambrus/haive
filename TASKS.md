@@ -186,7 +186,7 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:27Z · 
 
 ### T1115 · Human steering counts a queued, never-started invocation as active
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T06:53Z · in progress · kind: fix · found: TASKS_02's T1097 reviews, handed to TASKS_01 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T06:53Z · built and reviewed (two rounds; the nudge is now recorded by the worker once the steer is written), PR next · kind: fix · found: TASKS_02's T1097 reviews, handed to TASKS_01 2027-01-02
 
 `POST /tasks/:id/steer-active-cli` and its helper treat an invocation with no `started_at` as active (`api/src/routes/tasks/index.ts` `isActiveInvocation` ~:2026-2031 and the route ~:2063-2096, `api/src/routes/tasks/_helpers.ts` `findActiveCliInvocation` ~:894-916), then persist a `steering.nudge` and report success even when Redis delivers it to nobody. The worker's forwarder (`worker/src/queues/cli-exec/steer-forwarder.ts` ~:67-78) also drops a steer that arrives before stdin is writable or after the result, with no signal back. Consequential. Direction: target only started, unended, unsuperseded invocations, and never record a nudge as delivered when nobody received it (`docs/architecture/steering.md`: a steer goes to a RUNNING CLI). Test gap: `api/test/task-invocation-state.test.ts` ~:54-71 lacks the unstarted, unsuperseded case. T1097 PR 5 builds on the corrected rule.
 
@@ -232,7 +232,7 @@ Scrub a `task_claim_events` `announce` summary (set `summary` NULL and `summary_
 
 ### T1107 · Fix-loop gate forms show storage paths from the live diagnosis
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · PR #2037 (bots, CI) · kind: fix · found: T1088 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+status: done 2027-01-02, merged #2037 50ebae486 07:16:31Z (installed 07:20Z: worker) · owner: TASKS_01@DESKTOP-IUBG9OP · kind: fix · found: T1088 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
 
 The live diagnosis still carries storage paths into `fix_loop.requested` and into the oscillation and round-cap gate forms the person sees (`worker/src/queues/task-queue.ts` ~:3143, ~:3185, ~:3240, ~:3322), although T1088 scrubs the stored diagnosis. Consequential (copy a person reads). The minor T1088 fence-regex leftovers stay with T1088.
 
@@ -287,7 +287,7 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · 
 
 ### T1101 · Restore and Keep live database are offered when the task workspace is gone
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · kind: fix · found: T1087 review leftover (TASKS_02, 2027-01-02), handed to TASKS_01 · progress 2027-01-02T04:52Z: PR #2036 (page data, resolve route, step 12 both phases, `13-pr-wait` and the web copy), reviewed twice, bots running
+status: done 2027-01-02, merged #2036 70313c656 07:15:46Z (installed 07:20Z: api, worker, web) · owner: TASKS_01@DESKTOP-IUBG9OP · kind: fix · found: T1087 review leftover (TASKS_02, 2027-01-02), handed to TASKS_01 · progress 2027-01-02T04:52Z: PR #2036 (page data, resolve route, step 12 both phases, `13-pr-wait` and the web copy), reviewed twice, bots running
 
 The task page (`api/src/routes/tasks/index.ts` ~:1501, `pendingRestore.canKeepLive` / `canResolve`) and the workflow cleanup (`worker/.../12-worktree-cleanup.ts` `checkRestore` ~:1031) still offer Restore and Keep the live database when the task's workspace no longer exists. Consequential.
 
@@ -295,7 +295,7 @@ Leftovers, all minor and pre-existing, left as is: the 07c Skip refusal and two 
 
 ### T1100 · A refused gate 4 push shows no banner, and Retry is hidden once the task completes
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · kind: fix · found: T1082 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+status: done 2027-01-02, merged #2035 22c5da5bb 07:15:12Z (installed 07:20Z: worker) · owner: TASKS_01@DESKTOP-IUBG9OP · kind: fix · found: T1082 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
 
 A refused gate 4 push raises no banner, the task moves on to worktree cleanup, and Retry is hidden once the task completes, so the push cannot be repeated from the task page (`web/src/app/(app)/tasks/[id]/page.tsx` ~:4091-4096, ~:4746-4776). Consequential.
 
@@ -303,7 +303,7 @@ Progress 2027-01-02T04:39Z: built and reviewed twice. A requested or preset gate
 
 ### T1099 · Form submit and step Skip revive a failed task with no custom-tool signing-key check
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · kind: fix · found: T1081 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+status: done 2027-01-02, merged #2034 0dda760bd 06:59:16Z (installed 07:11Z: api) · owner: TASKS_01@DESKTOP-IUBG9OP · kind: fix · found: T1081 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
 
 T1081 added `assertCustomToolsSigningKey` to Start, Resume, Retry, clarify revival and the CLI switch. Form submit (`api/src/routes/tasks/steps.ts` submit route ~:1213, revival at ~:1374-1379) and the step actions that revive through `withClaimRevival` without it (Skip ~:2322, and the actions at ~:2065 and ~:2194) still revive a failed task whose custom tools cannot run; only the worker refuses later. Consequential. Integrations have the same admitted-then-failed shape (`step-integrations.ts` ~:258-262); check whether it is reachable.
 
@@ -406,7 +406,7 @@ Leftovers (parked audit): a settled retry that throws stores no reason (`undo-le
 
 ### T1085 · feature · Parsimony P1: delivered change size per CLI and served model in statistics
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T00:38Z (U1a in review: PR #2016, Greptile finding fixed, bots clean, CI running; U1b, U2 and U3 built and reviewed on branches feat/parsimony-p1-u1b, -u2, -u3, each stacked on the one below; their PRs open in order as each merges; U2 judges completeness per language panel, so a task that also touches a config file still gives samples for its measured languages; browser check after install) · kind: feature · approved: owner 2027-01-01 night run (pick open plans; session approves its own plans) · priority: P2
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T00:38Z (U1a merged #2016 2f2c74131, installed 07:11Z; U1b PR #2045; U2 and U3 built and reviewed on branches feat/parsimony-p1-u1b, -u2, -u3, each stacked on the one below; their PRs open in order as each merges; U2 judges completeness per language panel, so a task that also touches a config file still gives samples for its measured languages; browser check after install) · kind: feature · approved: owner 2027-01-01 night run (pick open plans; session approves its own plans) · priority: P2
 
 `docs/plans/parsimony-lessons.md` P1. Design approved by the session (kept with the session's evidence, not in the repo): build on the gate-3 `change_size.delivered` task event; measure the exact accepted gate-3 commit against the task fork point; accept a clean precommitted DAG tree; conservative authorship (a null served model counts as not recorded); complete exact language/version cohorts; a churn-ranked card with signed net, n and fix rounds; reverts disclosed as not recorded. Units:
 
