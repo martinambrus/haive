@@ -253,6 +253,34 @@ describe('08 global entries and descriptions', () => {
     },
   );
 
+  it.each(['updates', 'placements'])('releases the destination after failed %s', async (kind) => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(path.join(kb, 'first.md'), '# First');
+    await writeFile(path.join(kb, 'second.md'), '# Second');
+    const write = fsSafe.writeFileNoFollow;
+    let fail = true;
+    vi.spyOn(fsSafe, 'writeFileNoFollow').mockImplementation(async (anchor, rel, data, opts) => {
+      if (fail && rel.endsWith('/ARCHITECTURE.md')) {
+        fail = false;
+        throw failure;
+      }
+      return write(anchor, rel, data, opts);
+    });
+    const out = await apply({
+      [kind]: ['first', 'second'].map((name) => ({
+        ...local,
+        path: name + '.md',
+        title: name,
+        canonical: 'ARCHITECTURE',
+      })),
+    });
+
+    expect(out.written).toMatchObject([{ id: 'second.md' }]);
+    expect(await readFile(path.join(kb, 'first.md'), 'utf8')).toBe('# First');
+    expect(await readFile(path.join(kb, 'ARCHITECTURE.md'), 'utf8')).toMatch(/^# second/i);
+  });
+
   it('saves the selected topic locally when global promotion returns null', async () => {
     h.promote.mockResolvedValueOnce(null);
     const out = await apply({ entries: [entry()] });

@@ -2379,10 +2379,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           await writeNoted(ctx, rel, content, '08', 'create-exclusive', personEdits);
           return true;
         } catch (err) {
+          // Only the exclusive create took a new reservation. Later cleanup failures must keep it.
+          takenDest.delete(dest);
           if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
         }
       }
       if (rerouteSources.has(dest) || !(await samePage(dest, content))) return false;
+      takenDest.add(dest);
       resumed.add(dest);
       await recordCommitBytes(ctx, rel, personEdits ? PERSON_EDITS : commitBytesOf(content), '08');
       return true;
