@@ -57,6 +57,7 @@ import {
   type DefectLink,
 } from './_learning-motivation.js';
 import { priorOutcomeLines, priorOutcomeBlock } from './_prior-outcomes.js';
+import { stripLearningLabels } from './_learning-label.js';
 import { buildTaskHistoryDigest, type TaskHistoryDigest } from './_task-history-digest.js';
 import {
   KNOWLEDGE_DIFF_ARTIFACT_NAME,
@@ -744,7 +745,7 @@ export async function readExistingLearnings(worktree: string): Promise<ExistingL
 }
 
 function renderLearningBody(entry: LearningEntry): string {
-  return learningContent(`# ${entry.title}\n\n${entry.body}`);
+  return stripLearningLabels(learningContent(`# ${entry.title}\n\n${entry.body}`));
 }
 
 /** First ~200 chars of a learning's prose (minus its `# heading`) — the bounded
@@ -1209,7 +1210,7 @@ export async function applyLearningOps(
         if (hashes && hashes[rel] !== undefined) hashes[rel] = null;
       } else {
         const content = stampLearningRecord(
-          p.newBody,
+          stripLearningLabels(p.newBody),
           p.op === 'insert' ? null : (appliedBodies.get(p.id) ?? p.oldBody),
           {
             ...writer,
@@ -1243,7 +1244,7 @@ export function renderInvestigation(
   feature: string | null,
   affectedClients: string[],
 ): string {
-  return [
+  const rendered = [
     '---',
     `title: ${inv.title}`,
     'type: bug-investigation',
@@ -1262,6 +1263,7 @@ export function renderInvestigation(
     '## Lesson',
     inv.lesson || '(none recorded)',
   ].join('\n');
+  return stripLearningLabels(rendered);
 }
 
 /** Repo-relative path the investigation for `inv` is written to. */
@@ -1294,7 +1296,10 @@ export async function writeInvestigation(
 ): Promise<string> {
   const rel = investigationRelPath(inv);
   const wa = workspaceAnchor(workspace);
-  const body = content ?? renderInvestigation(inv, taskTitle, nowIso, feature, affectedClients);
+  const body =
+    content === undefined
+      ? renderInvestigation(inv, taskTitle, nowIso, feature, affectedClients)
+      : stripLearningLabels(content);
   await writeFileNoFollow(wa.anchor, wa.prefix + rel, body, { createParents: true });
   if (hashes) hashes[rel] = knowledgeWriteHash(body);
   return rel;
@@ -2170,11 +2175,13 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
               {
                 userId: ctx.userId,
                 taskId: ctx.taskId,
-                title: investigation.title,
+                title: stripLearningLabels(investigation.title),
                 motivation: resolve(proposals?.investigation?.sources),
-                body: stagedInvestigation
-                  ? stripFrontmatter(stagedInvestigation)
-                  : `# ${investigation.title}\n\n${investigation.symptoms.trim() ? `## Symptoms\n${investigation.symptoms}\n\n` : ''}## Root cause\n${investigation.rootCause}\n\n## Lesson\n${investigation.lesson}`,
+                body: stripLearningLabels(
+                  stagedInvestigation
+                    ? stripFrontmatter(stagedInvestigation)
+                    : `# ${investigation.title}\n\n${investigation.symptoms.trim() ? `## Symptoms\n${investigation.symptoms}\n\n` : ''}## Root cause\n${investigation.rootCause}\n\n## Lesson\n${investigation.lesson}`,
+                ),
                 category: 'anti_pattern',
                 facets: {},
               },
@@ -2212,20 +2219,21 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         ).length;
         const { anchors, projectName } = args.detected.repoStack;
         for (const c of globalCandidates.filter((c) => acceptedIds.has(c.id))) {
-          const facets = techAnchorFacets(c.tech, {}, anchors);
+          const tech = stripLearningLabels(c.tech);
+          const facets = techAnchorFacets(tech, {}, anchors);
           const promo = await observeCandidateWrite(outcome.globalCandidates.writes, () =>
             promoteToGlobalKbDraft(
               ctx.db,
               {
                 userId: ctx.userId,
                 taskId: ctx.taskId,
-                title: c.title,
+                title: stripLearningLabels(c.title),
                 motivation: resolve(globalSources.get(c.id)),
-                body: c.body,
+                body: stripLearningLabels(c.body),
                 category: c.category,
                 facets,
-                description: c.description,
-                topicKey: globalKbTopicKey(c.category, facets, c.tech) ?? undefined,
+                description: c.description && stripLearningLabels(c.description),
+                topicKey: globalKbTopicKey(c.category, facets, tech) ?? undefined,
                 projectName: projectName ?? undefined,
               },
               ctx.logger,

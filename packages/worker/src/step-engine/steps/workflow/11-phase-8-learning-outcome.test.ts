@@ -58,7 +58,7 @@ vi.mock('./_kb-commit.js', async (original) => ({
   ...(await original<typeof import('./_kb-commit.js')>()),
   revertKnowledgeBase: io.revert,
 }));
-const { phase8LearningStep } = await import('./11-phase-8-learning.js');
+const { phase8LearningStep, parseGlobalCandidates } = await import('./11-phase-8-learning.js');
 const EVENT = 'learning.reconciled';
 const dir = '.haive-data/learnings';
 const drafts = '.haive/learning-drafts/learnings';
@@ -1200,4 +1200,77 @@ it('uses only the P7 event shown at prepare after restart and ignores a legacy p
     flag.mockRestore();
     guidance.mockRestore();
   }
+});
+
+describe('host labels in step 11 articles', () => {
+  const tokens = '[F0123456789ab][Gabcdef123456][P000000000000][D123456789abc]';
+  const prose = 'Check src/a.ts:7 [F123] [X0123456789ab] [Gabcdef1234567]';
+  const proposal = { id: 'rule', title: 'Rule' + tokens, body: tokens + prose, op: 'insert' };
+
+  it('keeps the original labelled proposal in the operation hash', async () => {
+    const { ctx, args } = setup();
+    args.llmOutput = { entries: [proposal] };
+    await phase8LearningStep.apply(ctx, args);
+    const hash = (value: unknown) =>
+      createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const applyId = hash([ctx.taskId, ctx.taskStepId, ctx.round, args.llmInvocationId]);
+    const operationId = applyId + ':' + hash([applyId, 0, proposal]);
+    expect(parseLearningRecord(io.files.get(dir + '/rule.md')!).provenance.origin).toMatchObject({
+      operationId,
+    });
+  });
+
+  it.each([false, true])('removes labels from a learning with staged edit=%s', async (staged) => {
+    const { ctx, args } = setup();
+    args.llmOutput = { entries: [proposal] };
+    if (staged) io.files.set(drafts + '/rule.md', '# Edited' + tokens + '\n\n' + proposal.body);
+    await phase8LearningStep.apply(ctx, args);
+    expect(learningContent(io.files.get(dir + '/rule.md')!).trim()).toBe(
+      (staged ? '# Edited' : '# Rule') + '\n\n' + prose,
+    );
+  });
+
+  it.each([
+    { scope: 'local', staged: false },
+    { scope: 'local', staged: true },
+    { scope: 'global', staged: false },
+    { scope: 'global', staged: true },
+  ])(
+    'removes labels from a $scope investigation with staged edit=$staged',
+    async ({ scope, staged }) => {
+      const { ctx, args } = setup();
+      const investigation = { title: 'Bug' + tokens, root_cause: tokens + prose, scope };
+      args.llmOutput = { entries: [], investigation };
+      if (staged)
+        io.files.set('.haive/learning-drafts/investigation.md', 'Edited ' + tokens + prose);
+      const result = await phase8LearningStep.apply(ctx, args);
+      const draft = (
+        io.promote.mock.calls[0] as unknown as [unknown, { title: string; body: string }]
+      )?.[1];
+      if (scope === 'global') expect(draft.title).toBe('Bug');
+      const body = scope === 'global' ? draft.body : io.files.get(result.investigationWritten!)!;
+      expect(body).toContain(staged ? 'Edited ' + prose : prose);
+      expect(body).not.toMatch(/\[[FGPD][0-9a-f]{12}\]/);
+    },
+  );
+
+  it('removes labels from the selected global article', async () => {
+    const { ctx, args } = setup();
+    const candidate = {
+      ...raw().globalCandidates[0],
+      title: 'Rule' + tokens,
+      body: tokens + prose,
+      description: 'Summary' + tokens,
+    };
+    args.llmOutput = { entries: [], globalCandidates: [candidate] };
+    const [selected] = parseGlobalCandidates(args.llmOutput);
+    args.formValues = { acceptGlobalCandidates: [selected!.id] };
+    await phase8LearningStep.apply(ctx, args);
+    expect(io.promote).toHaveBeenCalledWith(
+      ctx.db,
+      expect.objectContaining({ title: 'Rule', body: prose, description: 'Summary' }),
+      ctx.logger,
+      expect.anything(),
+    );
+  });
 });

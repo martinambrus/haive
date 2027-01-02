@@ -11,3 +11,8 @@ export function learningLabel(kind: 'F' | 'G' | 'P' | 'D', taskId: string, id: s
       .slice(0, 12)
   );
 }
+
+// Strip only rendered host markers. The original proposal still identifies the operation on replay.
+export function stripLearningLabels(text: string): string {
+  return text.replace(/\[[FGPD][0-9a-f]{12}\]/g, '');
+}
