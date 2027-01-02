@@ -8,6 +8,8 @@ import {
   ConfigUnavailableError,
   QUEUE_NAMES,
   TASK_JOB_NAMES,
+  TASK_OUTCOMES,
+  taskOutcomesEnabled,
   configService,
   logger,
   type TaskJobPayload,
@@ -15,6 +17,7 @@ import {
 import { OPEN_WAIT_INTO_IDLE_MS, schema, type Database } from '@haive/database';
 import { prOriginBinding, readGitBinding } from '../repo/git-binding.js';
 import { isAllowedGitTransportUrl } from '@haive/shared/schemas';
+import { outcomeId } from './outcome-id.js';
 import { getDb } from '../db.js';
 import { getBullRedis } from '../redis.js';
 import { ForgeRateLimitError, resolveForgeContext, resolveForgeProvider } from '../forge/index.js';
@@ -203,59 +206,77 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
         .where(eq(schema.tasks.id, task.id));
       return;
     }
-    if (state.state === 'merged') {
-      const prUrl = task.prUrl;
-      if (prUrl === null) return;
-      // The forge observation survives step resets and later PR creation. Publish it in the
-      // same commit as the durable state, before finalization can complete the task.
-      const observed = await db.transaction(async (tx) => {
-        const [observed] = await tx
-          .update(schema.tasks)
-          .set({
-            prState: 'merged',
-            prMergedAt: state.mergedAt ?? new Date(),
-            prPollError: null,
-            prRemoteUrl,
-            updatedAt: new Date(),
-          })
-          .where(
-            and(
-              eq(schema.tasks.id, task.id),
-              eq(schema.tasks.status, 'waiting_pr'),
-              eq(schema.tasks.prUrl, prUrl),
-            ),
-          )
-          .returning({ id: schema.tasks.id });
-        const claim = observed
-          ? await tx.query.taskClaims.findFirst({
-              where: eq(schema.taskClaims.taskId, task.id),
-              columns: { claimedAt: true },
-            })
-          : undefined;
-        if (observed)
-          await tx.insert(schema.taskEvents).values({
+    const { prUrl, prNumber } = task;
+    const merged = state.state === 'merged';
+    if (merged && prUrl === null) return;
+    const record = await taskOutcomesEnabled();
+    const at = merged && state.mergedAt ? state.mergedAt : new Date();
+    // The forge observation survives step resets and later PR creation. Publish it in the
+    // same commit as the durable state, before finalization can complete the task.
+    const observed = await db.transaction(async (tx) => {
+      const [observed] = await tx
+        .update(schema.tasks)
+        .set({
+          prState: state.state,
+          ...(merged ? { prMergedAt: at } : {}),
+          prPollError: null,
+          prRemoteUrl,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.tasks.id, task.id),
+            eq(schema.tasks.status, 'waiting_pr'),
+            eq(schema.tasks.prNumber, prNumber),
+            prUrl === null ? isNull(schema.tasks.prUrl) : eq(schema.tasks.prUrl, prUrl),
+            task.prState === null
+              ? isNull(schema.tasks.prState)
+              : eq(schema.tasks.prState, task.prState),
+          ),
+        )
+        .returning({ id: schema.tasks.id });
+      if (!observed) return false;
+      if (record) {
+        await tx
+          .insert(schema.taskEvents)
+          .values({
+            id: outcomeId(task.id, 'pr', prUrl ?? prNumber),
             taskId: task.id,
-            eventType: CLAIM_PR_MERGED_EVENT,
+            eventType: merged ? TASK_OUTCOMES.merged : TASK_OUTCOMES.closedUnmerged,
+            createdAt: at,
             payload: {
               version: 1,
-              prUrl,
-              ...(claim ? { claimTenure: claim.claimedAt } : {}),
-              ...(state.mergeCommit ? { mergeCommit: state.mergeCommit } : {}),
+              prNumber,
+              landedSha: merged ? (state.mergeCommit ?? null) : null,
             },
-          });
-        return observed !== undefined;
-      });
-      if (!observed) return;
-      log.info({ taskId: task.id, prUrl }, 'pull request merged');
+          })
+          .onConflictDoNothing({ target: schema.taskEvents.id });
+      }
+      if (merged) {
+        const claim = await tx.query.taskClaims.findFirst({
+          where: eq(schema.taskClaims.taskId, task.id),
+          columns: { claimedAt: true },
+        });
+        await tx.insert(schema.taskEvents).values({
+          taskId: task.id,
+          eventType: CLAIM_PR_MERGED_EVENT,
+          payload: {
+            version: 1,
+            prUrl,
+            ...(claim ? { claimTenure: claim.claimedAt } : {}),
+            ...(state.mergeCommit ? { mergeCommit: state.mergeCommit } : {}),
+          },
+        });
+      }
+      return true;
+    });
+    if (!observed) return;
+    if (merged) {
+      log.info({ taskId: task.id }, 'pull request merged');
       if (task.prFinalizeMode !== 'manual') await advancePrWaitStep(db, task);
       return;
     }
-    // closed without merging
-    await db
-      .update(schema.tasks)
-      .set({ prState: 'closed', prRemoteUrl, prPollError: null, updatedAt: new Date() })
-      .where(eq(schema.tasks.id, task.id));
-    log.info({ taskId: task.id, prUrl: task.prUrl }, 'pull request closed without merging');
+    log.info({ taskId: task.id }, 'pull request closed without merging');
   } catch (err) {
     if (err instanceof ForgeRateLimitError && host) noteRateLimit(host, err.retryAfterMs);
     await recordPollError(db, task.id, safeErrorMessage(err));
