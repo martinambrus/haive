@@ -1,3 +1,4 @@
+import { fixtureBase, httpOrigin } from '../../../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -242,4 +243,24 @@ it('keeps an unrequested onboarding origin refusal as a skipped push', async () 
       llmOutput: null,
     }),
   ).resolves.toMatchObject({ pushed: false, message: reason });
+});
+
+it('refuses an existing origin when the task lost its repository', async () => {
+  const { ctx } = await setup('path');
+  const bare = await mkdtemp(path.join(fixtureBase, 'deleted-repo-'));
+  await git(bare, 'init', '--bare', '-b', 'main');
+  await git(ctx.repoPath, 'remote', 'set-url', 'origin', httpOrigin(bare));
+  Object.assign(ctx.db.query, { users: { findFirst: async () => ({ role: 'admin' }) } });
+  const detected = await gate4PushStep.detect!(ctx);
+  expect(detected).toMatchObject({ repositoryId: null, hasOrigin: true });
+  await expect(
+    gate4PushStep.apply(ctx, {
+      detected,
+      formValues: { push: true },
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: undefined,
+    }),
+  ).rejects.toThrow('Push skipped because the origin');
+  expect((await git(bare, 'for-each-ref')).stdout).toBe('');
 });

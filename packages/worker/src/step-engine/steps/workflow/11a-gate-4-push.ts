@@ -649,6 +649,9 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
 
     const setUpstream = hasOrigin ? values.setUpstream !== false : true;
     await pushBranch({
+      // Without a repository row we can bind a newly supplied URL, but cannot
+      // treat an existing origin as its own approval.
+      approvedOrigin: detected.repositoryId || !hasOrigin ? gitRemoteIdentity(remoteUrl!) : null,
       cwd: workspace,
       branch,
       setUpstream,
