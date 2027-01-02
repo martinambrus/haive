@@ -577,6 +577,8 @@ A lost address rolls back the insert and the runner rebuilds without it. A recei
 cannot announce. Pickup and launch check the projection and both fresh switches again.
 A stale queued prompt is superseded and rebuilt. An outage defers delivery and a confirmed
 disable retires unsent notices.
+The next recovery pass after switch-off retires pending notices (every 60 seconds, up to
+100 rows per pass), but any notice still pending when announcements resume is delivered.
 
 Codex app-server turn acceptance or the first real provider reply on any other transport
 records `prompted`. Without a reply, only an exit of zero can confirm a recorded stdin write
