@@ -128,7 +128,7 @@ checkpointed in `llm.prepare`, never a newly ranked list. An invalid or foreign 
 alone, and a P7 event is re-read for switch, scope and supersession at apply. Step 11 strips
 labels from every article, title and file name it writes, at render and at write, never from the
 hashed entry. Knowledge-base sync edits the agent makes itself are not stripped; only the prompt
-forbids labels there. A marker that starts inside the digest's kept head widens the tier cap by
+forbids labels there. Skill-sync capabilities and rationales are stripped when parsed. A marker that starts inside the digest's kept head widens the tier cap by
 its own length, so the unlabelled history keeps its full budget. Resolved ids go to a new global
 draft and, through `defectLinks`, to 11e.
 

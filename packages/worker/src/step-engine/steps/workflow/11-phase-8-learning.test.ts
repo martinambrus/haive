@@ -140,6 +140,28 @@ describe('KB admission bar', () => {
 describe('parseSkillSync', () => {
   const existing = new Set(['fleet-search', 'boat-catalogue']);
 
+  it('strips host labels from a capability and rationale before 11d sees them', () => {
+    const ops = parseSkillSync(
+      {
+        skillSync: {
+          ops: [
+            {
+              op: 'new_feature',
+              capability: 'Search [F0123456789ab]',
+              rationale: 'Why [G0123456789ab]',
+            },
+            { op: 'feature_update', skillId: 'fleet-search', rationale: '[D0123456789ab]Changed' },
+          ],
+        },
+      },
+      existing,
+    );
+    expect(ops).toEqual([
+      { op: 'new_feature', capability: 'Search', rationale: 'Why ' },
+      { op: 'feature_update', skillId: 'fleet-search', rationale: 'Changed' },
+    ]);
+  });
+
   it('parses new_feature (capability) and update/removal (existing skillId)', () => {
     const ops = parseSkillSync(
       {

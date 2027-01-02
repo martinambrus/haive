@@ -430,9 +430,11 @@ export function parseSkillSync(raw: unknown, existingSkillIds: Set<string>): Ski
     const op =
       typeof oo.op === 'string' && SKILL_SYNC_OPS.has(oo.op) ? (oo.op as SkillSyncOpKind) : null;
     if (!op) continue;
-    const rationale = typeof oo.rationale === 'string' ? oo.rationale : '';
+    // 11d puts both into a skill generation prompt, so a copied host label stops here.
+    const rationale = typeof oo.rationale === 'string' ? stripLearningLabels(oo.rationale) : '';
     if (op === 'new_feature') {
-      const capability = typeof oo.capability === 'string' ? oo.capability.trim() : '';
+      const capability =
+        typeof oo.capability === 'string' ? stripLearningLabels(oo.capability).trim() : '';
       if (!capability) continue;
       out.push({ op, capability, rationale });
       continue;
