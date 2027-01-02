@@ -301,3 +301,9 @@ describe('LEGACY_RTK_MD_SHA256', () => {
     expect(sha256Hex(normalizeContent(LEGACY_RTK_MD_BODY))).toBe(LEGACY_RTK_MD_SHA256);
   });
 });
+
+it('keeps duplicate indented fence and code lines in separate list items', () => {
+  const text =
+    '- First\n\n    ```sh\n    echo same\n    ```\n\n- Second\n\n    ```sh\n    echo same\n    echo other\n    ```';
+  expect(dedupLines([text]).trimEnd()).toBe(text);
+});
