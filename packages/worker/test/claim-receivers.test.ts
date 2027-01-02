@@ -74,7 +74,7 @@ it('walks every workflow dispatch arm and its repair eligibility', () => {
   for (const step of mining) {
     const agent = { agentId: 'worker', agentTitle: null, prompt: 'work' };
     expect(receivesMiningNotices(step, agent), step.metadata.id).toBe(
-      step.metadata.id !== '08e-insights-triage',
+      !['08e-insights-triage', '11d-skill-sync'].includes(step.metadata.id),
     );
     expect(receivesMiningNotices(step, { ...agent, capabilities: [] })).toBe(false);
     expect(receivesMiningNotices(step, { ...agent, replayVerbatim: true })).toBe(false);
@@ -85,7 +85,9 @@ it('walks every workflow dispatch arm and its repair eligibility', () => {
         agent,
       ),
     ).toBe(false);
-    expect(receivesRepairNotices(step)).toBe(true);
+    expect(receivesRepairNotices(step), step.metadata.id).toBe(
+      step.metadata.id !== '11d-skill-sync',
+    );
   }
   expect(
     receivesMiningNotices(registry.require('08e-insights-triage'), {

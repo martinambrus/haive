@@ -28,6 +28,7 @@ export function receivesWorkflowNotices(step: StepDefinition): boolean {
       '06-run-config',
       '10-gate-3-commit',
       '11-phase-8-learning',
+      '11d-skill-sync',
       '13-pr-wait',
     ].includes(id) &&
     !id.startsWith('01f') &&
