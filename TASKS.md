@@ -250,9 +250,11 @@ Rule in 08b's fix prompt and `BEHAVIOUR_FIX_LINES` (never skip, add a fixed wait
 
 ### T1120 · verification-lessons P7: outcome after merge
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T08:55Z · in review #2052 · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P7)
+status: done 2027-01-02, merged #2052 1c87dd665 12:10:00Z (install: `pnpm docker libs`, then restart worker, api and web; off until an admin turns on task outcomes) · owner: TASKS_02@ACTIVIT21 · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P7)
 
 Record per task whether its PR merged, closed unmerged or was reverted later; detect a revert structurally (inverse patch id), never by message wording. Write the outcome as a task event, show it in statistics and surface it to the next task's step 11 on the same repository.
+
+Leftovers: none filed. Documented limits (in `docs/architecture/workflow-commits.md`): a revert is found only by an exact inverse patch, within 30 days and 200 commits per sweep; a net-zero or capped path list cannot prove coverage, so it reports nothing.
 
 ### T1121 · verification-lessons P6: grade the review against known bugs, recall by stage
 
