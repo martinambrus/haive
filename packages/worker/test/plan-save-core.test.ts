@@ -66,3 +66,19 @@ it.each([['https://example.test/a', 'https://example.test/b'], ['https://example
     expect(h.fetch).not.toHaveBeenCalled();
   },
 );
+
+it('reports nothing pushed when the destination changed and Save made no commit', async () => {
+  const refusal = saveCore(
+    { ...payload, pushApproval: '0'.repeat(64) },
+    {
+      prepare: async () => ({ files: [], repoPath: '/repo' }),
+      commit: async () => ({ committed: false, commitSha: null }),
+      afterLanding: vi.fn(),
+    },
+  );
+  await expect(refusal).rejects.toThrow(
+    /nothing was pushed.*Change remote.*Repositories page.*Save & push again/i,
+  );
+  await expect(refusal).rejects.not.toThrow(/commit|retry|\/repos/i);
+  expect(h.fetch).not.toHaveBeenCalled();
+});
