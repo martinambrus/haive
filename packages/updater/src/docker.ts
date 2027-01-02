@@ -237,7 +237,7 @@ async function run(
       }
     }
     // execFile folds both the command and stderr into its message, including one-shot settings.
-    if (err instanceof Error && ('stderr' in err || 'cmd' in err)) {
+    if (err instanceof Error && ('stderr' in err || 'cmd' in err || (owner && 'stdout' in err))) {
       const settings: string[] = [];
       for (const [i, arg] of args.entries()) {
         const assignment = args[i + 1];
@@ -251,6 +251,7 @@ async function run(
         owner ? 0 : timeoutMs,
         COMPOSE_ERROR_MAX_BYTES,
         settings,
+        owner !== undefined,
       );
     }
     throw new Error(redactSecrets(scrubErrorPaths(err)));
@@ -324,6 +325,7 @@ async function dockerFailure(
   timeout: number,
   maxBytes: number,
   settings: readonly string[],
+  oneShot = false,
 ): Promise<Error> {
   const { name, code } = safeErrorDetails(error);
   const failure = error as {
@@ -331,6 +333,7 @@ async function dockerFailure(
     killed?: boolean;
     timedOut?: boolean;
     stderr?: string;
+    stdout?: string;
     cmd?: string;
   } | null;
   const signal = failure?.signal;
@@ -346,10 +349,12 @@ async function dockerFailure(
   let message = prefix;
   let clean: string;
   try {
-    const diagnostic =
-      failure && typeof failure === 'object' && ('stderr' in failure || 'cmd' in failure)
-        ? failure.stderr
-        : safeErrorMessage(error);
+    // The destructive migration CLI reports failures through its logger on stdout.
+    let diagnostic: string | undefined;
+    if (oneShot) diagnostic = failure?.stderr || failure?.stdout;
+    else if (failure && typeof failure === 'object' && ('stderr' in failure || 'cmd' in failure))
+      diagnostic = failure.stderr;
+    else diagnostic = safeErrorMessage(error);
     if (!diagnostic) clean = '';
     else if (!dir) clean = 'diagnostic withheld: install directory unavailable';
     else clean = scrubControlOutput(await redactInstallValues(dir, diagnostic, settings)).trim();

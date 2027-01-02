@@ -306,36 +306,47 @@ describe('one-shot ownership after an updater dies', () => {
     },
   );
 
-  it('keeps a bounded one-shot cause without the command, install settings or -e values', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'one-shot-'));
-    try {
-      const installed = randomUUID();
-      const supplied = randomUUID().slice(0, 7);
-      await writeFile(join(dir, '.env'), `EXTRA=${installed}\n`);
-      const stderr = `first line ${'界'.repeat(1500)}\nfailed at /private/file with ${installed} and ${supplied}`;
-      builderExec.mockRejectedValue(
-        Object.assign(new Error(`Command failed: docker run -e EXTRA=${supplied}`), {
-          code: 11,
-          stderr,
-        }),
-      );
-      const error = await withOneShotOwner(
-        'team_install',
-        () => runOneShot('target', [], { EXTRA: supplied }),
-        dir,
-      ).catch((err: Error) => err);
-      assert.instanceOf(error, Error);
-      expect(error.message).toMatch(/^docker run failed \(exit 11\): /);
-      expect(error.message).toMatch(/failed at \[path\] with \[redacted\] and \[redacted\]$/);
-      expect(Buffer.byteLength(error.message)).toBeLessThanOrEqual(4096);
-      for (const text of ['Command failed', 'first line', '�', installed, supplied]) {
-        expect(error.message).not.toContain(text);
-        expect(error.stack).not.toContain(text);
+  it.each(['stderr', 'stdout'])(
+    'keeps a bounded one-shot cause from %s without the command, install settings or -e values',
+    async (stream) => {
+      const dir = await mkdtemp(join(tmpdir(), 'one-shot-'));
+      try {
+        const installed = randomUUID();
+        const supplied = randomUUID().slice(0, 7);
+        await writeFile(join(dir, '.env'), `EXTRA=${installed}\n`);
+        const cause = `first line ${'界'.repeat(1500)}\nfailed at /private/file with ${installed} and ${supplied}`;
+        builderExec.mockRejectedValue(
+          Object.assign(new Error(`Command failed: docker run -e EXTRA=${supplied}`), {
+            code: 11,
+            stderr: stream === 'stderr' ? cause : '',
+            stdout: stream === 'stdout' ? cause : 'unrelated output',
+          }),
+        );
+        const error = await withOneShotOwner(
+          'team_install',
+          () => runOneShot('target', [], { EXTRA: supplied }),
+          dir,
+        ).catch((err: Error) => err);
+        assert.instanceOf(error, Error);
+        expect(error.message).toMatch(/^docker run failed \(exit 11\): /);
+        expect(error.message).toMatch(/failed at \[path\] with \[redacted\] and \[redacted\]$/);
+        expect(Buffer.byteLength(error.message)).toBeLessThanOrEqual(4096);
+        for (const text of [
+          'Command failed',
+          'first line',
+          'unrelated output',
+          '�',
+          installed,
+          supplied,
+        ]) {
+          expect(error.message).not.toContain(text);
+          expect(error.stack).not.toContain(text);
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
       }
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   it('does not remove containers for an ordinary nonzero exit', async () => {
     builderExec.mockRejectedValue(Object.assign(new Error('exit 1'), { code: 1 }));
