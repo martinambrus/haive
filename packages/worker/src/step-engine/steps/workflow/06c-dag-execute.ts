@@ -1,3 +1,4 @@
+import { dagBlockerReason } from '@haive/shared/step';
 import {
   IMPLEMENTATION_SUMMARY_ROLE,
   IMPLEMENTATION_SUMMARY_OUTPUT_CONTRACT,
@@ -161,7 +162,7 @@ async function loadDroppedIssues(ctx: StepContext): Promise<DroppedIssue[]> {
       // errorMessage first: `concerns` is what the coder chose to say, which on a failure is
       // often advice rather than the cause.
       reason:
-        (i.errorMessage ?? i.concerns)
+        (i.errorMessage ?? (i.concerns && dagBlockerReason(i.concerns)))
           ?.trim()
           .replace(/\s+/g, ' ')
           .slice(0, DROPPED_REASON_CHARS) ?? null,

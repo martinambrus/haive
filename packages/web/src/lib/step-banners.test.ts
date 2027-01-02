@@ -1,4 +1,5 @@
 import { CLAIM_PARK_MESSAGE } from '@haive/shared/task-claim-paths';
+import { DAG_BLOCKED_BY_MARKER } from '@haive/shared/step';
 import { describe, it, expect } from 'vitest';
 import {
   checkoutPreparationBanner,
@@ -16,6 +17,8 @@ import {
   moduleStopBanner,
   parkBanner,
   showsStepUsageStamp,
+  stepDisplayText,
+  stepOutputText,
   PAUSED_WAIT_TEXT,
   QUEUED_WAIT_TEXT,
   type DeadStepRow,
@@ -98,6 +101,37 @@ describe('parkBanner', () => {
     expect(parkBanner(parked, { taskEnded: false, dead: true })).toBeNull();
     expect(parkBanner(parked, { taskEnded: false, dead: true, paused: true })).toBeNull();
     expect(parkBanner(parked, { taskEnded: false, dead: false })).toEqual({ text: PARK_COPY });
+  });
+});
+
+describe('saved blocker text', () => {
+  it('explains the host marker without a step ID', () => {
+    const reason = 'DAG_HOST_BLOCKED_BY:["A"]';
+    const degradedNote = `B (\`${reason}\`)`;
+    expect(stepDisplayText(degradedNote)).toBe('B (`blocked by issue A`)');
+    expect(JSON.parse(stepOutputText({ degradedNote, dropped: [{ reason }] }))).toEqual({
+      degradedNote: 'B (`blocked by issue A`)',
+      dropped: [{ reason: 'blocked by issue A' }],
+    });
+    expect(failureBanner(step({ status: 'failed', errorMessage: reason }))).toEqual({
+      text: 'blocked by issue A',
+    });
+  });
+
+  it('preserves ordinary notes, output formatting and failures', () => {
+    const reason = 'Blocked by a busy checkout';
+    const degradedNote = `Skipped (\`${reason}\`)`;
+    const output = { degradedNote, dropped: [{ reason }] };
+    expect(stepDisplayText(degradedNote)).toBe(degradedNote);
+    expect(stepOutputText(output)).toBe(JSON.stringify(output, null, 2));
+    expect(failureBanner(step({ status: 'failed', errorMessage: reason }))).toEqual({
+      text: reason,
+    });
+    // Prose that only quotes the marker, with no issue list, is not a saved halt.
+    const quoted = `expected ${DAG_BLOCKED_BY_MARKER} to be stripped`;
+    expect(failureBanner(step({ status: 'failed', errorMessage: quoted }))).toEqual({
+      text: quoted,
+    });
   });
 });
 

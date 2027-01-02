@@ -19,7 +19,7 @@ const api = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('@/lib/api-client', () => ({ api }));
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
 });
 afterEach(() => {
   vi.clearAllTimers();
@@ -55,6 +55,40 @@ it('shows file overlaps, shared components and priority without inventing a fore
   expect(text).toContain('Parser');
   expect(text).toContain('Claimed earlier');
   expect(text).not.toContain('undefined');
+});
+
+it('marks retained claims with the last successful read time until a refresh succeeds', async () => {
+  const firstRead = new Date('2026-12-20T11:00:00Z');
+  vi.setSystemTime(firstRead);
+  const claim = {
+    expectedFiles: ['old.ts'],
+    actualFiles: [],
+    components: [],
+    overlappingFiles: [],
+    sharedComponents: [],
+    priority: 'earlier',
+  };
+  api.get.mockResolvedValueOnce({ claims: [claim] }).mockRejectedValue(new Error('offline'));
+  const view = createRenderer(() => <TaskClaims taskId={taskId} />);
+  await view.flush();
+  expect(textOf(view.tree())).not.toContain('Could not refresh');
+  for (let poll = 0; poll < 2; poll++) {
+    await vi.advanceTimersByTimeAsync(30_000);
+    await view.flush();
+    const [panel] = findAll(
+      view.tree(),
+      (host) => host.props['aria-label'] === 'Other in-flight work',
+    );
+    expect(textOf(panel!)).toContain('old.ts');
+    expect(textOf(panel!)).toContain('Could not refresh');
+    expect(textOf(panel!)).toContain(firstRead.toLocaleString());
+  }
+  api.get.mockResolvedValue({ claims: [{ ...claim, expectedFiles: ['new.ts'] }] });
+  await vi.advanceTimersByTimeAsync(30_000);
+  await view.flush();
+  expect(textOf(view.tree())).toContain('new.ts');
+  expect(textOf(view.tree())).not.toContain('old.ts');
+  expect(textOf(view.tree())).not.toContain('Could not refresh');
 });
 
 it('discloses omitted paths beside each truncated file list', async () => {

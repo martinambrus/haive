@@ -7,6 +7,7 @@ import type { CommittedSnapshotOmission, CommittedSnapshotRef } from '../committ
 export {
   DAG_NO_CHANGE_MARKER,
   DAG_BLOCKED_BY_MARKER,
+  dagBlockerReason,
   DAG_FINAL_FAILURE_MARKER,
   DAG_DISPATCH_REFUSED_MARKER,
   PROVIDER_CONTENT_FILTER_HEADLINE,

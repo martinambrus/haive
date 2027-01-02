@@ -104,6 +104,8 @@ import {
   moduleStopBanner,
   parkBanner,
   showsStepUsageStamp,
+  stepDisplayText,
+  stepOutputText,
   stepRagStatsState,
   type DeadStepRow,
   type TaskStopRow,
@@ -4520,7 +4522,7 @@ function StepCardImpl({
 
       {step.warningMessage && (
         <InlineMarkdown
-          body={step.warningMessage}
+          body={stepDisplayText(step.warningMessage)}
           className="rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300 [overflow-wrap:anywhere]"
         />
       )}
@@ -4542,7 +4544,7 @@ function StepCardImpl({
 
       {step.degradedNote && (
         <InlineMarkdown
-          body={step.degradedNote}
+          body={stepDisplayText(step.degradedNote)}
           className="rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300 [overflow-wrap:anywhere]"
         />
       )}
@@ -4775,7 +4777,7 @@ function StepCardImpl({
             <div>
               <div className="text-xs font-medium text-neutral-400">Apply</div>
               <pre className="overflow-auto rounded bg-neutral-950 p-2 text-[11px] text-neutral-400">
-                {JSON.stringify(step.output, null, 2)}
+                {stepOutputText(step.output)}
               </pre>
             </div>
           )}

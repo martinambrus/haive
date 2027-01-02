@@ -9,6 +9,27 @@ export const DAG_BLOCKED_BY_MARKER = 'DAG_HOST_BLOCKED_BY:';
 export const DAG_DISPATCH_REFUSED_MARKER = 'DAG_HOST_DISPATCH_REFUSED:';
 export const DAG_FINAL_FAILURE_MARKER = 'DAG_HOST_FINAL_FAILURE';
 
+/** Only display copy is decoded. The stored concerns still identify a blocked issue on retry. */
+export function dagBlockerReason(reason: string): string {
+  if (!reason.startsWith(DAG_BLOCKED_BY_MARKER)) return reason;
+  try {
+    const keys: unknown = JSON.parse(reason.slice(DAG_BLOCKED_BY_MARKER.length));
+    if (
+      Array.isArray(keys) &&
+      keys.length > 0 &&
+      keys.every((key) => typeof key === 'string' && key.trim())
+    ) {
+      return `blocked by ${keys.length === 1 ? 'issue' : 'issues'} ${keys.join(', ')}`.replace(
+        /\s+/g,
+        ' ',
+      );
+    }
+  } catch {
+    // Older delivery notes could truncate the JSON before its closing bracket.
+  }
+  return 'blocked by a prerequisite';
+}
+
 export type DagIssueState = Pick<
   typeof schema.taskDagIssues.$inferSelect,
   | 'outcome'

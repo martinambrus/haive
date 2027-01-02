@@ -23,6 +23,7 @@ describe('public step entry', () => {
       'StepSupersededError',
       'TaskCancelledError',
       'classifyDagIssue',
+      'dagBlockerReason',
       'issueBlocked',
       'issueDispatchRefused',
       'issueFinalFailure',

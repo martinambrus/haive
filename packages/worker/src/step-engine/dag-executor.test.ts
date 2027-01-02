@@ -65,6 +65,7 @@ import {
 } from './dag-executor.js';
 import { preReportGate } from './steps/_pre-report-gate.js';
 import { dagEnvironmentHaltReason } from './dag-failure-class.js';
+import { DAG_BLOCKED_BY_MARKER, issueBlocked } from './dag-outcomes.js';
 import { dagExecuteStep } from './steps/workflow/06c-dag-execute.js';
 import { SPEC_ARTIFACT_RELPATH } from './steps/workflow/_spec-artifact.js';
 import {
@@ -292,6 +293,15 @@ describe('parseCoderResult', () => {
 });
 
 describe('dagEnvironmentHaltReason', () => {
+  it('explains a blocked dependency alongside a recorded environment error', () => {
+    expect(
+      dagEnvironmentHaltReason({
+        errorMessage: 'EACCES',
+        concerns: `${DAG_BLOCKED_BY_MARKER}["A"]`,
+      }),
+    ).toBe('EACCES; blocked by issue A');
+  });
+
   it('halts on the root-owned EACCES failure from DAG issue worktrees', () => {
     expect(
       dagEnvironmentHaltReason({
@@ -761,6 +771,33 @@ describe('06c-dag-execute apply: an issue dropped from the merge is disclosed', 
     // `concerns` stands in when the row carries no error text.
     expect(out.degradedNote).toContain('the API it needs does not exist yet');
     expect(out.degradedNote).not.toContain('ISSUE-001');
+  });
+
+  it.each([
+    ['["A"]', 'blocked by issue A'],
+    ['["A","B"]', 'blocked by issues A, B'],
+    ['["A"', 'blocked by a prerequisite'],
+    ['[null]', 'blocked by a prerequisite'],
+    ['[]', 'blocked by a prerequisite'],
+  ])('explains stored blockers %s without changing their provenance', async (payload, reason) => {
+    const concerns = DAG_BLOCKED_BY_MARKER + payload;
+    const issue = {
+      issueKey: 'C',
+      outcome: 'failed_unrecoverable',
+      resolution: 'failed_unrecoverable',
+      cliInvocationId: null,
+      mergeStatus: null,
+      mergedAt: null,
+      errorMessage: null,
+      concerns,
+    } as const;
+    const out = await dagExecuteStep.apply(applyCtx({ id: 'p1' }, [issue]), {
+      detected,
+    } as Parameters<typeof dagExecuteStep.apply>[1]);
+    expect(out.degradedNote).toContain(`\`C\` (\`${reason}\`)`);
+    expect(out.dropped?.[0]?.reason).toBe(reason);
+    expect(issue.concerns).toBe(concerns);
+    expect(issueBlocked(issue)).toBe(true);
   });
 
   it('shows the issue key and the reason as literal code', async () => {
