@@ -153,7 +153,7 @@ describe('08 global entries and descriptions', () => {
     },
   );
 
-  it('keeps an unticked legacy source out of both updates and merged deletions', async () => {
+  it('updates an unticked legacy source and protects the saved update from merged deletions', async () => {
     const kb = path.join(repo, '.haive-data/knowledge_base');
     await mkdir(path.join(kb, 'legacy'), { recursive: true });
     const kept = 'legacy/notes.md';
@@ -161,16 +161,19 @@ describe('08 global entries and descriptions', () => {
     await writeFile(path.join(kb, 'other.md'), '# Other');
     const out = await apply({
       updates: [
-        { ...entry(), path: kept },
-        { ...entry(), path: 'other.md', mergedFrom: [kept, 'legacy//notes.md'] },
+        { ...local, path: kept },
+        { ...local, path: 'other.md', mergedFrom: [kept, 'legacy//notes.md'] },
       ],
       placements: [{ path: '.claude/knowledge_base/' + kept, scope: 'global' }],
     });
 
-    expect(await readFile(path.join(kb, kept), 'utf8')).toBe('# Original');
+    expect(await readFile(path.join(kb, kept), 'utf8')).toContain('# No inline SVG');
     expect(out.mergedRemoved).toBeUndefined();
-    expect(out.written).toMatchObject([{ id: 'other.md', source: 'updated' }]);
-    expect(out.degradedNote).toContain(kept);
+    expect(out.written).toMatchObject([
+      { id: kept, source: 'updated' },
+      { id: 'other.md', source: 'updated' },
+    ]);
+    expect(out.degradedNote).toBeUndefined();
   });
 
   it('saves the selected topic locally when global promotion returns null', async () => {

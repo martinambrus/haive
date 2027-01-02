@@ -2355,7 +2355,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     // omitted that page entirely. Reserve every source until it leaves.
     const takenDest = new Set(existingByPath.keys());
     const rerouteSources = new Set(
-      placements.filter(isGlobalRoutedPlacement).map((p) => existingKbKey(p.path)),
+      placements.filter(isTickedReroute).map((p) => existingKbKey(p.path)),
     );
     const notes: string[] = [];
     const handledSrc = new Set<string>();
