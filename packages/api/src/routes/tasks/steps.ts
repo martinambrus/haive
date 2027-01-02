@@ -2323,6 +2323,11 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     const partialClaims = await readClaimResetMode(db, id);
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
+      const [reviving] = await tx
+        .select({ status: schema.tasks.status })
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, id));
+      if (reviving?.status === 'failed') assertCustomToolsSigningKey(task.customSteps);
       await refuseReviveBesideLive(tx, id);
       // The clicked row joins the rows it resets in one id-ordered batch.
       // For reconcile take the same run → agent → step locks without sweeping.

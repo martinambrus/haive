@@ -256,7 +256,7 @@ const revivalCall = (kind: 'submit' | 'skip') =>
     kind === 'submit' ? { values: { decision: 'continue' } } : { action: 'skip' },
   );
 
-it.each(['submit'] as const)(
+it.each(['submit', 'skip'] as const)(
   'refuses a failed task %s without a signing key before any write',
   async (kind) => {
     const { state } = setup({ currentStepId: revivalStep }, parked);
@@ -271,7 +271,7 @@ it.each(['submit'] as const)(
   },
 );
 
-it.each(['submit'] as const)(
+it.each(['submit', 'skip'] as const)(
   'checks %s revival if the task fails after the initial read',
   async (kind) => {
     const { fake } = setup({ currentStepId: revivalStep, status: 'waiting_user' }, parked);
@@ -287,13 +287,16 @@ it.each(['submit'] as const)(
   },
 );
 
-it.each(['submit'] as const)('allows a live task %s without a signing key', async (kind) => {
-  setup({ currentStepId: revivalStep, status: 'waiting_user' }, parked);
-  expect((await revivalCall(kind)).status).toBe(200);
-  expect(h.add).toHaveBeenCalledTimes(1);
-});
+it.each(['submit', 'skip'] as const)(
+  'allows a live task %s without a signing key',
+  async (kind) => {
+    setup({ currentStepId: revivalStep, status: 'waiting_user' }, parked);
+    expect((await revivalCall(kind)).status).toBe(200);
+    expect(h.add).toHaveBeenCalledTimes(1);
+  },
+);
 
-it.each(['submit'] as const)('allows a failed task %s with a signing key', async (kind) => {
+it.each(['submit', 'skip'] as const)('allows a failed task %s with a signing key', async (kind) => {
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', randomBytes(32).toString('hex'));
   const { fake } = setup({ currentStepId: revivalStep }, parked);
   expect((await revivalCall(kind)).status).toBe(200);

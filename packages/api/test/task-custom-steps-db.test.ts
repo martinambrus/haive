@@ -631,7 +631,7 @@ describe.skipIf(!url)('prompt steps pinned on a task, on Postgres', () => {
       expect(rows).toEqual([]);
     });
 
-    it.each(['submit'] as const)(
+    it.each(['submit', 'skip'] as const)(
       '%s revival checks the key and preserves refused rows on Postgres',
       async (kind) => {
         await storeType([goodTool('good_tool')], { requiresRepository: false });
