@@ -872,7 +872,7 @@ export async function killTaskIdeContainers(
   try {
     ids = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId);
   } catch (cause) {
-    // Task end has no retry. Docker refuses to remove volumes still held by a container.
+    // Cancellation rethrows for the capped re-drive; completion keeps the worktree and records worktree.cleanup_deferred.
     log.warn(
       { taskId, container: ideRunnerName(taskId), ...runnerFailureDetails(cause) },
       'ide runner listing failed',

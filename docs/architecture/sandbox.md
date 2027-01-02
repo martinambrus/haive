@@ -946,7 +946,7 @@ is read, so a reworded message cannot turn a failure into "absent" (MEASURED on 
 unknown answer leaves the runner, browser surcharge and editor session in place, as does an
 unreadable editor ownership label; a repository editor's user-data volume is kept as well. If listing task editors fails, teardown still tries to remove
 owned task volumes unless PR wait is keeping them. Docker refuses removal while a container
-holds a volume. Task completion and cancellation log the error without retrying. Repository
+holds a volume. Cancellation rethrows for the capped re-drive; completion keeps the worktree and records `worktree.cleanup_deferred`. Repository
 cleanup retains the workspace and refunds editor probe or removal failures for two hours
 from the first such refund. Later claims count toward the five-attempt cap. `lastSeenAt`
 is written by the api on attach and detach and by the worker on every ensure (task and repository)
