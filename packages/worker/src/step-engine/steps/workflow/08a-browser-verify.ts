@@ -42,6 +42,7 @@ import {
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hydrateNoSpecBrief, resolveApprovedSpec, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
+import { scanJsonObjects } from '../_fenced-json.js';
 import { cutList, selectAgentReport, selectCheckReport } from './_agent-json.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
 import { isStepGuidanceEnabled } from '../../guidance-context.js';
@@ -319,10 +320,38 @@ const FIXER_KEYS = ['fixes_made', 'notes'] as const;
 // screenshot list, must not replace the report it follows.
 const TESTER_KEYS = ['passed', 'failures'] as const;
 
+function selectTesterReport(raw: unknown) {
+  const selected = selectCheckReport(raw, TESTER_KEYS);
+  if ((selected && !selected.cut) || typeof raw !== 'string' || !raw.includes('"trace"')) {
+    return selected;
+  }
+
+  // The tester writes the optional trace last. Only retry the final object, never
+  // a draft or an object nested inside an unfinished report.
+  let report = '';
+  for (const { start, end } of scanJsonObjects(raw, true)) {
+    report = raw.slice(start, end < 0 ? undefined : end + 1);
+    if (end < 0) break;
+  }
+  const boundary = /,\s*"trace"\s*(?::|$)/.exec(report);
+  if (!boundary || /"(?:passed|failures)"\s*:/.test(report.slice(boundary.index))) return selected;
+
+  // Strict parsing proves the verdict and its failure list closed before the
+  // damage. A loose repair here could turn a partial verdict into a pass.
+  try {
+    const prefix = JSON.parse(report.slice(0, boundary.index) + '}');
+    const parsed = testerOutputSchema.safeParse(prefix);
+    if (parsed.success) return { candidate: parsed.data, cut: false };
+  } catch {
+    // Keep the original partial evidence when the prefix itself was damaged.
+  }
+  return selected;
+}
+
 /** Parse the MCP tester verdict; null when unparseable (caller treats a parse
  *  miss as a FAILED test so a broken tester never silently passes). */
 export function parseBrowserTestOutput(raw: unknown) {
-  return testerVerdict(selectCheckReport(raw, TESTER_KEYS));
+  return testerVerdict(selectTesterReport(raw));
 }
 
 function testerVerdict(report: ReturnType<typeof selectCheckReport>): {
@@ -1405,7 +1434,7 @@ async function applyMcp(
   }
 
   // Tester pass: parse the verdict. A parse miss = FAILED (never silently pass).
-  const selected = selectCheckReport(args.llmOutput, TESTER_KEYS);
+  const selected = selectTesterReport(args.llmOutput);
   const verdict = testerVerdict(selected);
   const testerTrace = readTesterTrace(selected);
   const fixesSoFar = accumulatedFixes(args.previousIterations);

@@ -149,6 +149,12 @@ it('asks for an optional final trace in the one tester report, including on re-t
   }
 });
 
+const damagedTraces = [
+  ['cut', ',"trace":[{"action":"click","target":"Save","result":"clicked"}'],
+  ['malformed', ', "trace" : [!!!'],
+  ['quote-broken', ',"trace":[{"action":"click","target":"the 12" banner","result":"ok"}]}'],
+] as const;
+
 describe('parseBrowserTestOutput', () => {
   const draft = '{"passed":true}\n';
 
@@ -734,31 +740,29 @@ describe('08a app-health probe after a tester pass', () => {
     expect(JSON.stringify(m.recordLedgerEntry.mock.calls)).not.toContain(action.result);
   });
 
-  it('keeps missing and cut traces unavailable without changing verdict recovery', async () => {
-    const unavailable = { status: 'unavailable', rows: [] };
-    expect(await pass({ passed: false })).toMatchObject({
-      passed: false,
-      testerTrace: unavailable,
+  it.each(damagedTraces)('keeps the same pass when the trace is %s', async (_, tail) => {
+    m.ensureAppServing.mockResolvedValue({ mode: 'none', url: null });
+    const prefix = '{"passed":true,"notes":"saved"';
+    const complete = await pass(prefix + '}');
+    expect(complete).toMatchObject({
+      passed: true,
+      verificationIncomplete: false,
+      testerTrace: { status: 'unavailable', rows: [] },
     });
-    const tail = ',"trace":[{"action":"click","target":"Save","result":"clicked"}';
-    const cut = await pass('{"passed":true' + tail);
-    expect(cut).toMatchObject({
-      passed: false,
-      verificationIncomplete: true,
-      fixScope: null,
-      testerTrace: unavailable,
-    });
-    expect(browserVerifyStep.fixLoop!.evaluate(cut)).toBeNull();
-    expect(
-      await pass(
-        '{"passed":false,"fix_scope":"trivial","failures":[{"description":"failed"}]' + tail,
-      ),
-    ).toMatchObject({
-      passed: false,
-      fixScope: 'trivial',
-      failures: [{ description: 'failed' }],
-      testerTrace: unavailable,
-    });
+    const damaged = 'Report:\n```json\n' + prefix + tail;
+    expect(await pass(damaged)).toEqual(complete);
+    expect(parseBrowserTestOutput(damaged)).toEqual(parseBrowserTestOutput(prefix + '}'));
+  });
+
+  it('does not promote a draft or an incomplete verdict before a trace', () => {
+    for (const raw of [
+      '{"passed":true,"failures":[{"description":"partial","trace":[',
+      '{"passed":true,"failures":[{}],"trace":[',
+      '{"passed":true,"trace":[]}\n{"passed":true,"failures":[',
+      '{"quoted":{"passed":true,"trace":[',
+    ]) {
+      expect(parseBrowserTestOutput(raw)).toBeNull();
+    }
   });
 
   it('records one trace on health replay without accepting a reported screenshot as evidence', async () => {
@@ -1693,6 +1697,12 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect(complete.environmentFailure?.reason).toBe(reason);
       expect(await local(complete)).toBe(false);
       expect(repair(complete)).toBeNull();
+      for (const [kind, tail] of damagedTraces) {
+        m.runReplay.mockClear();
+        const damaged = await apply(detected, start + ']' + tail);
+        expect(damaged, kind).toEqual(complete);
+        expect(m.runReplay).toHaveBeenCalledTimes(reason === 'base_reproduced' ? 1 : 0);
+      }
     },
   );
 
