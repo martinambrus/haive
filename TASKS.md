@@ -176,6 +176,25 @@ Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` sw
 
 Leftovers (parked audit): task end only logs an editor removal failure and still removes the worktree the editor may mount (`task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595; consequential); repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757, `app-runner.ts` ~:909-930 swallows its failures; consequential); a failed workspace removal only warns and the cleanup row is still deleted (~:5815-5818; consequential); an unlabelled legacy task editor whose task row is gone is not listed as owned (`runtime-runner-ownership.ts` ~:49-72; minor).
 
+### T1127 · FNF[flaky-rerun-followups]: filtered rerun leftovers after T1119 (+3)
+
+status: open · kind: fix · found: T1119 reviews 2027-01-02 · priority: P3
+
+1. Symfony PHPUnit bridge (Drupal): a deprecation threshold can fail the run while the `Tests:` line shows one failure and no `Deprecations:`; a one-test rerun then passes and reads as `flaky` (`_test-rerun.ts` `otherFailure`). Refuse the bridge's deprecation-notice report too. Unverified (bridge not installed here). Consequential if real.
+2. The `Deprecations:`/`Notices:` marker also matches `PHPUnit Deprecations:`, so a PHPUnit 11 project with any such deprecation can never be classified flaky. Fails safe. Minor.
+3. DDEV keeps only the last 8000 characters (`sandbox/ddev-runner.ts` ~:1389, ~:1449): any marker above that (a Hypothesis `Falsifying example` above a pytest summary) is lost. Minor (Hypothesis replays from its database by default).
+4. A golden file written by a refused first run stays in the tree; the next 08b pass can pass against it without approval. PRE-EXISTING, minor.
+
+### T1126 · FNF[kb-draft-retention]: 08-knowledge leftovers after T1125 (+4)
+
+status: open · kind: fix · found: T1125 reviews 2027-01-02 · priority: P3
+
+1. A later dispatch empties `.haive/kb-draft` (`_kb-body-file.ts` ~:286, from `prepareWorkspace` near 08 ~:2073; a `09_2-qa-resolve.ts` caller is not verified), so a draft 08 keeps for an unsaved topic lasts only until then. The "not saved" note promises more than that. PRE-EXISTING, consequential. Direction: keep kept drafts (move them aside per task) or say in the note how long they last.
+2. A verbatim move or re-route decodes the page as UTF-8 (08 ~:2588, ~:2693): a page in another encoding is written with replacement characters, then the source is removed. PRE-EXISTING, consequential. Direction: compare bytes, or refuse a page that does not round-trip.
+3. Duplicate topic ids share one selection value (08 ~:2199, ~:2341). PRE-EXISTING, consequential.
+4. A failed promotion logs the raw error object and the agent-supplied title (`_global-kb-promote.ts` ~:734). PRE-EXISTING, minor.
+5. The unconfirmed-global-topic arm with a refused local path (08 ~:2876, `missingLocal`) has no control; the summary's "saved N locally" count would be wrong without it. Minor (test gap).
+
 ### T1125 · FNF[kb-placement]: 08-knowledge can overwrite a page the person did not choose (+6)
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T09:08Z · in review #2054 · kind: fix · found: T1090 reviews 2027-01-02
