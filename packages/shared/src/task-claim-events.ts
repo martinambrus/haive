@@ -48,7 +48,12 @@ export function projectTaskClaimEvent(
     },
   delivery: Pick<
     Delivery,
-    'eventId' | 'receiverTaskId' | 'matchedPaths' | 'componentNames' | 'sameOwnerAtSend'
+    | 'eventId'
+    | 'receiverTaskId'
+    | 'matchedPaths'
+    | 'componentNames'
+    | 'sameOwnerAtSend'
+    | 'matchesIncomplete'
   > | null,
   source: CurrentTask & {
     title?: string | null;
@@ -107,7 +112,7 @@ export function projectTaskClaimEvent(
     components,
     // Compare distinct matches so filtering and truncation count, but duplicates do not.
     matchesIncomplete:
-      event.data?.matchesIncomplete === true ||
+      (delivery ? delivery.matchesIncomplete : event.data?.matchesIncomplete) === true ||
       paths.length < matchedPaths.size ||
       components.length < componentNames.size,
   };

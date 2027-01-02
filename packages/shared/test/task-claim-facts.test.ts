@@ -163,6 +163,7 @@ it('writes just one source and a sorted batch of matched subsets, then links the
     '["Orders"]',
     true,
     'visible',
+    false,
     'event',
     'z',
     before.claimedAt,
@@ -170,6 +171,7 @@ it('writes just one source and a sorted batch of matched subsets, then links the
     '[]',
     false,
     'visible',
+    false,
   ]);
   expect(writes[2]).toEqual([
     'earlier',
@@ -179,6 +181,7 @@ it('writes just one source and a sorted batch of matched subsets, then links the
     '[]',
     false,
     'visible',
+    false,
   ]);
 });
 
@@ -243,7 +246,7 @@ it.each([
       expect(fixture.events).toHaveLength(1);
       expect(fixture.deliveries).toEqual(
         receives
-          ? [['event', 'peer', fixture.tenure, '["a","parked.ts"]', '[]', false, 'visible']]
+          ? [['event', 'peer', fixture.tenure, '["a","parked.ts"]', '[]', false, 'visible', false]]
           : [],
       );
     } finally {
@@ -273,7 +276,7 @@ it.each([
       expect(fixture.events).toHaveLength(1);
       expect(fixture.events[0]).toContain('proceeded:repo:park');
       expect(fixture.deliveries).toEqual(
-        receives ? [['event', 'peer', fixture.tenure, '["a"]', '[]', false, 'visible']] : [],
+        receives ? [['event', 'peer', fixture.tenure, '["a"]', '[]', false, 'visible', false]] : [],
       );
     } finally {
       fixture.close();
@@ -293,7 +296,8 @@ it.each(['expectedFilesTruncated', 'actualFilesTruncated'] as const)(
     }) as unknown as DbTx;
     await publishClaimFact(tx, 'repo', source, [peer], [], claimChange(undefined, source));
     expect(writes[1]).toContain('peer');
-    expect(writes[0]).toContainEqual(expect.stringContaining('"matchesIncomplete":true'));
+    expect(writes[0]).toContainEqual(expect.stringContaining('"matchesIncomplete":false'));
+    expect(writes[1]?.at(-1)).toBe(true);
   },
 );
 
@@ -311,4 +315,29 @@ it('skips growth when the only added component no longer resolves', async () => 
   await publishClaimFact(tx, 'repo', mixed, [], [], claimChange(previous, mixed));
   expect(writes).toHaveLength(1);
   expect(writes[0]).toContainEqual(expect.stringContaining('"paths":["new.ts"]'));
+});
+
+it('links a released peer’s earlier made row without addressing that tenure', async () => {
+  const source = {
+    ...before,
+    taskId: 'source',
+    actualFilesTruncated: true,
+    userId: 'owner',
+    componentIds: [],
+  };
+  const peer = { ...source, taskId: 'peer', released: true };
+  const writes: unknown[][] = [];
+  const tx = drizzle(async (query, params) => {
+    if (query.startsWith('insert')) {
+      writes.push(params);
+      return { rows: query.startsWith('insert into "task_claim_events"') ? [['new']] : [] };
+    }
+    return {
+      rows: params.includes('peer') ? [['original', 'peer', 'owner', { paths: ['a'] }]] : [],
+    };
+  }) as unknown as DbTx;
+  await publishClaimFact(tx, 'repo', source, [peer], [], claimChange(undefined, source));
+  expect(writes.slice(1)).toEqual([
+    ['original', 'source', before.claimedAt, '["a"]', '[]', true, 'visible', true],
+  ]);
 });

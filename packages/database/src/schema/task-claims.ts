@@ -270,6 +270,7 @@ export const taskClaimEventDeliveries = pgTable(
         'uncertain',
       ],
     }),
+    matchesIncomplete: boolean('matches_incomplete').notNull().default(false),
   },
   (t) => [
     primaryKey({ name: 'task_claim_event_deliveries_pk', columns: [t.eventId, t.receiverTaskId] }),

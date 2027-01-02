@@ -52,8 +52,10 @@ it('projects both sides of the actual Drizzle selection, including a null delive
     ['b'],
     ['Parser'],
     false,
+    true,
   ];
   const db = drizzle(async (query, params) => {
+    expect(query).toContain('"task_claim_event_deliveries"."matches_incomplete"');
     expect(query).toContain(
       'order by "task_claim_events"."created_at" desc, "task_claim_events"."id" desc',
     );
@@ -63,7 +65,7 @@ it('projects both sides of the actual Drizzle selection, including a null delive
   expect(await readClaimHistory(db, 'task', 'user', 'cursor', 2)).toStrictEqual({
     items: [
       { kind: 'made', source: true, paths: ['a'], components: [], matchesIncomplete: false },
-      { kind: 'rename', paths: ['b'], components: ['Parser'], matchesIncomplete: false },
+      { kind: 'rename', paths: ['b'], components: ['Parser'], matchesIncomplete: true },
     ],
     nextCursor: 'boundary',
   });

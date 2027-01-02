@@ -31,6 +31,7 @@ const event = {
   summaryScrubbedAt: null,
 } satisfies typeof schema.taskClaimEvents.$inferSelect;
 const delivery = {
+  matchesIncomplete: false,
   eventId: event.id,
   receiverTaskId: viewer.id,
   receiverClaimedAt: time,
@@ -305,8 +306,11 @@ it('keeps bounded source subjects separate from the receiver subset', () => {
   expect(projectTaskClaimEvent(fact, delivery, source, foreign)).toStrictEqual({
     kind: 'made',
     ...matches,
-    matchesIncomplete: true,
   });
+  expect(
+    projectTaskClaimEvent(event, { ...delivery, matchesIncomplete: true }, source, foreign)
+      ?.matchesIncomplete,
+  ).toBe(true);
 });
 
 it('links only recipients still sharing the original owner and repository on the source page', () => {

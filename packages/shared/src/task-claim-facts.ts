@@ -115,7 +115,7 @@ export function groupProceedEdges(edges: Edge[]) {
 }
 
 type Delivery = typeof schema.taskClaimEventDeliveries.$inferInsert;
-async function deliver(tx: DbTx, rows: Delivery[]) {
+export async function insertClaimDeliveries(tx: DbTx, rows: Delivery[]) {
   // Take receiver FK locks in a stable order and bound parameters per statement.
   rows.sort(
     (a, b) =>
@@ -140,13 +140,13 @@ async function publish(
 ) {
   const deliveries = addresses.map((address) => {
     const subset = boundFactSubjects(address, names);
-    if (subset.matchesIncomplete) data.matchesIncomplete = true;
     return {
       receiverTaskId: address.taskId,
       receiverClaimedAt: address.claimedAt,
       sameOwnerAtSend: address.userId === source.userId,
       matchedPaths: subset.paths,
       componentNames: subset.components,
+      matchesIncomplete: subset.matchesIncomplete,
       state: 'visible' as const,
     };
   });
@@ -167,7 +167,7 @@ async function publish(
     .onConflictDoNothing()
     .returning({ id: schema.taskClaimEvents.id });
   if (event)
-    await deliver(
+    await insertClaimDeliveries(
       tx,
       deliveries.map((row) => ({ ...row, eventId: event.id })),
     );
@@ -238,7 +238,7 @@ export async function publishClaimProceed(
 async function linkEarlierClaims(
   tx: DbTx,
   repositoryId: string,
-  receiver: Party,
+  receiver: Party & Snapshot,
   addresses: Address[],
   names: Map<string, string>,
 ) {
@@ -277,7 +277,14 @@ async function linkEarlierClaims(
       const paths = peer.paths.filter((p) => row.data.paths?.includes(p));
       const componentIds = peer.componentIds.filter((id) => row.data.componentIds?.includes(id));
       if (!paths.length && !componentIds.length) continue;
-      const subset = boundFactSubjects({ paths, componentIds }, names);
+      const subset = boundFactSubjects(
+        {
+          paths,
+          componentIds,
+          matchesIncomplete: receiver.actualFilesTruncated || receiver.expectedFilesTruncated,
+        },
+        names,
+      );
       deliveries.push({
         eventId: row.id,
         receiverTaskId: receiver.taskId,
@@ -285,17 +292,18 @@ async function linkEarlierClaims(
         sameOwnerAtSend: peer.userId === receiver.userId && row.owner === receiver.userId,
         matchedPaths: subset.paths,
         componentNames: subset.components,
+        matchesIncomplete: subset.matchesIncomplete,
         state: 'visible',
       });
     }
-    await deliver(tx, deliveries);
+    await insertClaimDeliveries(tx, deliveries);
   }
 }
 
 export async function publishClaimFact(
   tx: DbTx,
   repositoryId: string,
-  source: Party & Snapshot,
+  source: Party & Snapshot & { released?: boolean },
   peers: (Party & Snapshot & { released: boolean })[],
   hotspots: string[],
   change: ReturnType<typeof claimChange> | 'landed' | 'ended_without_landing',
@@ -342,15 +350,18 @@ export async function publishClaimFact(
       waiterPaths.set(waiter.taskId, paths);
     }
   }
-  const addresses: Address[] = [];
+  const matched: (Address & { released: boolean })[] = [];
   for (const peer of peers) {
-    if (peer.taskId === source.taskId || peer.released) continue;
+    if (peer.taskId === source.taskId) continue;
     const match = matchFact(subjects, peer, hotspots, names);
     const paths = waiterPaths.get(peer.taskId);
     if (paths) match.paths = normalizeClaimPaths([...match.paths, ...paths]);
     if (paths || match.paths.length || match.componentIds.length)
-      addresses.push({ ...peer, ...match });
+      matched.push({ ...peer, ...match });
   }
+  // A released peer still has a made row that the live source can receive.
+  const addresses = matched.filter((peer) => !peer.released);
   await publish(tx, repositoryId, source, release ? change : change.kind, data, names, addresses);
-  if (!release) await linkEarlierClaims(tx, repositoryId, source, addresses, names);
+  if (!release && !source.released)
+    await linkEarlierClaims(tx, repositoryId, source, matched, names);
 }
