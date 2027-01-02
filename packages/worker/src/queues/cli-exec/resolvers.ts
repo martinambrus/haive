@@ -622,7 +622,12 @@ export async function resolveMcpExtraFiles(
     includeCustomTools: customFiles !== null,
     customServerPath: CUSTOM_MCP_SERVER_PATH,
     customApiUrl: surface.custom?.apiUrl,
-    claimsApiUrl: claimsFiles.length ? internalApiUrl() : undefined,
+    // Grok reads ONE MCP config per task, and every run rewrites its managed entries. A run
+    // without a grant must still write the claims entry while announcements are on, or it
+    // removes the entry from under a granted sibling (a DAG reviewer beside a fix coder)
+    // before that coder starts. The entry is inert without the run's private token.
+    claimsApiUrl:
+      claimsFiles.length || (await sharedScript()).length ? internalApiUrl() : undefined,
     includeIntegrations: integrationsFiles !== null,
     integrationsServerPath: INTEGRATIONS_MCP_SERVER_PATH,
     integrationsApiUrl: internalApiUrl(),

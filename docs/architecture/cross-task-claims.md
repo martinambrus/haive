@@ -541,8 +541,10 @@ the full MCP surface, a capable CLI, a signing key and `CROSS_TASK_ANNOUNCE_ENAB
 of 07, issue and review-fix coders in 06c, fixers in 07b and 08a, and worktree Retry with AI
 repairs of those steps. At launch the worker checks the grant again and supplies a private
 `claims-mcp` token for the exact task, step row and invocation. Grok reads one MCP config
-per task, so while announcements are on every Grok run of the task mounts the server script,
-which lists no tool and refuses calls without that run's token. A Grok step summary mounts
+per task, so while announcements are on every Grok run of the task mounts the server script
+and writes its config entry (a tool-free run still clears every managed entry). Without that
+run's token the server lists no tool and refuses calls, and no run removes a granted sibling's
+entry before the sibling starts. A Grok step summary mounts
 no managed script at all, as before.
 
 `POST /claims-mcp/call` checks both switches and locks the invocation, step and task under

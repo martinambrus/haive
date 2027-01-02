@@ -198,9 +198,15 @@ it.each(['full', 'rag_only', 'none'] as const)(
       { containerPath: CLAIMS_MCP_SERVER_PATH, content: CLAIMS_MCP_SERVER_JS },
     ]);
     expect(merge).toHaveBeenCalledOnce();
-    expect(JSON.stringify(merge.mock.calls)).not.toContain('haive-claims');
+    // A run that writes the task's config keeps the inert claims entry, so it cannot remove
+    // a granted sibling's entry. A tool-free run clears every managed entry, as before.
+    if (profile === 'none') expect(JSON.stringify(merge.mock.calls)).not.toContain('haive-claims');
+    else expect(JSON.stringify(merge.mock.calls)).toContain('haive-claims');
+    expect(JSON.stringify(merge.mock.calls)).not.toContain(CLAIMS_MCP_TOKEN_PATH);
+    merge.mockClear();
     vi.mocked(configService.getFresh).mockResolvedValue('false');
     expect(claims((await mount()).files)).toEqual([]);
+    expect(JSON.stringify(merge.mock.calls)).not.toContain('haive-claims');
   },
 );
 
