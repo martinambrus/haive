@@ -848,7 +848,7 @@ export interface FixerLeftovers {
   /** The attempt's folder, relative to the repository root. */
   folder: string;
   moved: string[];
-  /** Changes left where they are, with why, and a link's target, which is all a link holds. */
+  /** Paths that could not be moved or fully restored, with why, and a link's target, which is all a link holds. */
   left: { path: string; reason: string; target?: string }[];
   /** Index entries the fixer staged outside the conflict, put back as the merge had them, with the
    *  blob each held (null for a staged deletion). */
@@ -972,9 +972,14 @@ async function giveBack(
   prefix: string,
   entries: string[],
   owner: { uid: number; gid: number },
+  left: FixerLeftovers['left'],
 ): Promise<void> {
   for (const e of entries) {
-    await chownNoFollow(anchor, `${prefix}${e}`, owner).catch(() => undefined);
+    try {
+      await chownNoFollow(anchor, `${prefix}${e}`, owner);
+    } catch {
+      left.push({ path: e, reason: 'owner not restored' });
+    }
   }
 }
 
@@ -1260,7 +1265,7 @@ export async function relocateFixerChanges(
     const { raw } = changed;
     for (let i = 0; i < putBack.length; i += PATHSPEC_CHUNK) {
       const chunk = putBack.slice(i, i + PATHSPEC_CHUNK);
-      const created = owner ? await missingParents(root, prefix, chunk) : [];
+      const created = await missingParents(root, prefix, chunk);
       const res = await gitRun(
         dir,
         [...raw.args, 'restore', `--source=${baseline.tree}`, '--worktree', '--', ...chunk],
@@ -1271,13 +1276,15 @@ export async function relocateFixerChanges(
         continue;
       }
       restored.push(...chunk.filter((p) => deleted.has(p)));
-      if (owner) await giveBack(root, prefix, [...created, ...chunk], owner);
+      await giveBack(root, prefix, [...created, ...chunk], owner, left);
       for (const p of chunk) {
         const was = replacedModes.get(p);
         if (was === undefined) continue;
-        await chmodNoFollow(root, `${prefix}${p}`, (now) => putBackMode(was, now)).catch(
-          () => undefined,
-        );
+        try {
+          await chmodNoFollow(root, `${prefix}${p}`, (now) => putBackMode(was, now));
+        } catch {
+          left.push({ path: p, reason: 'mode not restored' });
+        }
       }
     }
   }
@@ -1425,7 +1432,7 @@ export function fixerLeftoversWarning(taskId: string, leftovers: FixerLeftovers)
   const notes: string[] = interrupted ? [interrupted] : [];
   if (leftovers.moved.length > 0 || leftovers.left.length > 0) {
     notes.push(
-      `A merge fixer changed files outside the conflicted ones, and none of them was committed. They were moved to ${folder}, a folder per attempt whose manifest.json also names any it could not move, with each link's target.`,
+      `A merge fixer changed files outside the conflicted ones, and none of them was committed. Each attempt has a folder under ${folder} for the files moved aside. Its manifest.json lists any paths it could not move or fully restore, including failures to restore ownership or permissions and the targets of links.`,
     );
   }
   if (leftovers.restored.length > 0) {
