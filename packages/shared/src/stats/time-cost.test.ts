@@ -66,6 +66,67 @@ describe('category work', () => {
 });
 
 describe('form lifecycle pairing', () => {
+  it.each(['fix_loop.oscillation_detected', 'fix_loop.escalated'])(
+    'pairs %s after its simultaneous loop reset in either event id order',
+    (type) => {
+      for (const resetId of [1, 3]) {
+        const park = event(2, type);
+        const reset = { ...event(resetId, 'step.loop_back'), createdAt: park.createdAt };
+        expect(sumFormWaits([event(5, 'step.form_submitted'), park, reset])).toEqual({
+          waitMs: 300,
+          pairedWaits: 1,
+          unmeasuredWaits: 0,
+        });
+      }
+    },
+  );
+  it.each(['step.waiting_form', 'fix_loop.escalated'])(
+    'counts one uninterrupted %s wait across task pause and resume',
+    (type) => {
+      expect(
+        sumFormWaits([
+          event(1, type),
+          event(2, 'task.paused', null),
+          event(3, 'task.resumed', null),
+          event(4, 'step.form_submitted'),
+          event(5, 'task.completed', null),
+        ]),
+      ).toEqual({ waitMs: 300, pairedWaits: 1, unmeasuredWaits: 0 });
+    },
+  );
+  it('keeps event id order for an ordinary submit tied with a later loop reset', () => {
+    const submit = event(2, 'step.form_submitted');
+    expect(
+      sumFormWaits([
+        event(1, 'step.waiting_form'),
+        submit,
+        { ...event(3, 'step.loop_back'), createdAt: submit.createdAt },
+      ]),
+    ).toEqual({ waitMs: 100, pairedWaits: 1, unmeasuredWaits: 0 });
+  });
+  it('invalidates an escalation at a later loop reset and ignores automatic fix rounds', () => {
+    expect(
+      sumFormWaits([
+        event(1, 'fix_loop.oscillation_detected'),
+        event(2, 'step.loop_back'),
+        event(3, 'fix_loop.requested'),
+        event(4, 'fix_loop.started'),
+        event(5, 'step.form_submitted'),
+      ]),
+    ).toEqual({ waitMs: null, pairedWaits: 0, unmeasuredWaits: 2 });
+  });
+  it('only preserves a simultaneous escalation on the reset step', () => {
+    const reset = event(3, 'step.loop_back');
+    expect(
+      sumFormWaits([
+        { ...event(1, 'fix_loop.escalated', 'other'), createdAt: reset.createdAt },
+        { ...event(2, 'step.waiting_form'), createdAt: reset.createdAt },
+        reset,
+        event(4, 'step.form_submitted'),
+        event(5, 'step.form_submitted', 'other'),
+      ]),
+    ).toEqual({ waitMs: null, pairedWaits: 0, unmeasuredWaits: 4 });
+  });
   it('preserves event order within a millisecond instead of reordering auto-submit by uuid', () => {
     expect(
       sumFormWaits([

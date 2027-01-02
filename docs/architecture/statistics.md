@@ -133,6 +133,12 @@ to the response and NOT folded into `TaskProviderUsage`, which the task detail p
 which has no business carrying a statistics concern. Doing it in the browser was never an option:
 `inputIncludesCache` lives in `@haive/shared`, which web must not import.
 
+Deleting a provider clears `cli_provider_id`. Invocations retain their cost decisions but
+no reliable provider name or auth mode. The task card and Money label the null group
+**No provider (deleted or never dispatched)** with an unknown cost basis. Both billed and notional snapshots still
+count. For tokens, `/summary`, `/timeline` and `/steps` use the shared unknown-provider
+fallback (exclusive input), which can overcount cached input from a deleted inclusive reporter.
+
 Every bar in that card — the window total included — shares one left edge and one
 `tokenSegments` definition. Each is normalised to its OWN total, so the card compares
 COMPOSITION and never size (size is the figure beside the name), and a segment that changed
@@ -563,7 +569,12 @@ Human active is task-form attention, including carried time. Plan-page attention
 separately reported on the Time tab and is never added here. Steering, testing another tab
 and forge review are outside this measurement. Waiting for a person pairs each park with
 its submit (or, for a merge clarification, its `step.clarified` answer) over the full lifecycle stream, per task and step-row id, ordered by timestamp
-and event id. The event projection preserves PostgreSQL microseconds: converting to `Date`
+and event id. The round cap and oscillation gates open waits with `fix_loop.escalated` and
+`fix_loop.oscillation_detected` respectively. The worker writes `step.loop_back` and the
+escalation in one transaction, so the reset leaves that step's escalation open when their
+timestamps match exactly, whichever event id sorts first. A task pause and
+resume leave the same form open, so the interval counts once through submission.
+The event projection preserves PostgreSQL microseconds: converting to `Date`
 first could reverse an auto-submit within one millisecond when ids break the tie. Retry,
 automatic retry, revise/reset, loop-back, skip, abort, failure, stop, cancellation and
 replacement parks invalidate open waits. Orphan submits, open waits and detached attribution
@@ -577,13 +588,12 @@ Billed stays separate from At API rates (real plus notional), with a lower-bound
 mark when any included run is unpriced. Recaps join through
 `coalesce(task_step_id, summary_for_step_id)`. Superseded and legacy unattributed runs are
 excluded as on task provider cards; excluded legacy counts and included runs whose step
-cannot be resolved are disclosed. Missing snapshots are counted separately from missing prices. Retained snapshots after a
-provider is deleted can differ from older task provider cards, which omit those providers;
-the report discloses this pre-existing card limitation rather than dropping known costs.
+cannot be resolved are disclosed. Missing snapshots are counted separately from missing prices.
+The report includes retained snapshots after a provider is deleted, as the task card does.
 
 All task-id reads use batches of 200. Totals and category sums cover every completed task;
 only displayed rows are capped at the 200 with most work, with `taskCount` and `truncated`.
-Titles and repository names load after the cap. The lifecycle query filters to the 20
+Titles and repository names load after the cap. The lifecycle query filters to the 23
 event types read by the reducer, exported from the reducer's own event sets as
 `FORM_WAIT_EVENT_TYPES`. The query uses the migrated
 `task_events_task_id_idx` (verified with a migrated two-year fixture population and EXPLAIN:

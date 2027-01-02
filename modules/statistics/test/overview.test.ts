@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   defaultWindow: null as string | null,
+  deletedProvider: false,
   providerOutput: { outputTokens: 200 as number | null, outputUnknownRuns: 0 },
   timelineOutput: null as Array<{
     reportedOutputTokens: number | null;
@@ -53,8 +54,8 @@ function fakeDb(): Database {
     if (has('provider', 'authMode')) {
       return [
         {
-          provider: 'claude-code',
-          authMode: 'subscription',
+          provider: h.deletedProvider ? null : 'claude-code',
+          authMode: h.deletedProvider ? null : 'subscription',
           invocations: 7,
           inputTokens: 1000,
           outputTokens: h.providerOutput.outputTokens,
@@ -147,6 +148,7 @@ const KPI = {
 describe('statistics overview page', () => {
   beforeEach(() => {
     h.defaultWindow = null;
+    h.deletedProvider = false;
     h.providerOutput = { outputTokens: 200, outputUnknownRuns: 0 };
     h.timelineOutput = null;
     h.stepTokenRows = null;
@@ -176,6 +178,41 @@ describe('statistics overview page', () => {
     expect((await get(app, KPI.tokens)).value).toBe(summary.tokens.totalTokens);
     expect(summary.tasks.completed).toBe(3);
     expect(summary.tokens.totalTokens).toBeGreaterThan(0);
+  });
+
+  it('reconciles the deleted provider row with /summary spend and tokens', async () => {
+    h.deletedProvider = true;
+    const { spend, tokens } = await get(buildApp(), '/m/statistics/summary');
+    expect(spend.byProvider).toMatchObject([
+      {
+        provider: 'No provider (deleted or never dispatched)',
+        costUsd: spend.realUsd,
+        notionalCostUsd: spend.notionalUsd,
+        invocations: spend.invocations,
+        tokens,
+      },
+    ]);
+    expect(tokens.totalTokens).toBe(6500);
+  });
+
+  it('includes deleted providers in the step token totals', async () => {
+    h.stepTokenRows = [
+      {
+        stepId: 's1',
+        provider: null,
+        inputTokens: 10,
+        outputTokens: null,
+        outputUnknownRuns: 3,
+        cacheReadTokens: 5,
+        cacheCreationTokens: 1,
+      },
+    ];
+    const { rows } = await get(buildApp(), '/m/statistics/steps');
+    expect(rows[0].tokens).toMatchObject({
+      totalTokens: 16,
+      outputTokens: null,
+      outputUnknownRuns: 3,
+    });
   });
 
   it('charts the same daily series /timeline serves', async () => {

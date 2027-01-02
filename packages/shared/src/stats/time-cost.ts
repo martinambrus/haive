@@ -43,9 +43,13 @@ const STEP_END_EVENTS = new Set([
   'step.resume',
 ]);
 
+// Escalation parks its own form without emitting the ordinary step event.
+const ESCALATION_EVENTS = new Set(['fix_loop.oscillation_detected', 'fix_loop.escalated']);
+const FORM_PARK_EVENTS = new Set(['step.waiting_form', ...ESCALATION_EVENTS]);
+
 /** The query projection and reducer share this list so irrelevant events never cross the wire. */
 export const FORM_WAIT_EVENT_TYPES: readonly string[] = Object.freeze([
-  'step.waiting_form',
+  ...FORM_PARK_EVENTS,
   'step.form_submitted',
   // A merge clarification answer closes its wait through /clarify, not the submit route.
   'step.clarified',
@@ -65,7 +69,8 @@ function eventMicros(value: Date | string): bigint | null {
 
 /** Full lifecycle stream, ordered within task by (created_at, id). No attribution guesses. */
 export function sumFormWaits(events: FormWaitEvent[]) {
-  const open = new Map<string, Map<string, bigint>>();
+  type Wait = { since: bigint; escalation: boolean };
+  const open = new Map<string, Map<string, Wait>>();
   let waitMicros = 0n;
   let pairedWaits = 0;
   let unmeasuredWaits = 0;
@@ -85,19 +90,30 @@ export function sumFormWaits(events: FormWaitEvent[]) {
                 : 1),
     );
   for (const { e, at } of ordered) {
-    const waits = open.get(e.taskId) ?? new Map<string, bigint>();
+    const waits = open.get(e.taskId) ?? new Map<string, Wait>();
     open.set(e.taskId, waits);
     if (
       RESET_EVENTS.has(e.eventType) ||
       TASK_END_EVENTS.has(e.eventType) ||
       (STEP_END_EVENTS.has(e.eventType) && !e.taskStepId)
     ) {
-      unmeasuredWaits += waits.size;
-      waits.clear();
+      for (const [stepId, wait] of waits) {
+        // The worker writes the loop reset and escalation in one transaction.
+        // Their timestamps tie, so the new gate's UUID can sort before its own reset.
+        if (
+          e.eventType === 'step.loop_back' &&
+          e.taskStepId === stepId &&
+          wait.escalation &&
+          wait.since === at
+        )
+          continue;
+        waits.delete(stepId);
+        unmeasuredWaits++;
+      }
     } else if (STEP_END_EVENTS.has(e.eventType)) {
       if (waits.delete(e.taskStepId!)) unmeasuredWaits++;
     } else if (
-      e.eventType === 'step.waiting_form' ||
+      FORM_PARK_EVENTS.has(e.eventType) ||
       e.eventType === 'step.form_submitted' ||
       e.eventType === 'step.clarified'
     ) {
@@ -105,10 +121,10 @@ export function sumFormWaits(events: FormWaitEvent[]) {
         unmeasuredWaits++;
         continue;
       }
-      const since = waits.get(e.taskStepId);
-      if (e.eventType === 'step.waiting_form') {
+      const since = waits.get(e.taskStepId)?.since;
+      if (FORM_PARK_EVENTS.has(e.eventType)) {
         if (since !== undefined) unmeasuredWaits++;
-        waits.set(e.taskStepId, at);
+        waits.set(e.taskStepId, { since: at, escalation: ESCALATION_EVENTS.has(e.eventType) });
       } else {
         waits.delete(e.taskStepId);
         if (since === undefined || at < since) unmeasuredWaits++;

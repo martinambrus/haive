@@ -141,8 +141,14 @@ describe('completed-task report endpoint', () => {
     );
     const eventPredicates = f.predicates.filter((p) => p.includes('"task_events"'));
     expect(eventPredicates).toHaveLength(2);
-    expect(FORM_WAIT_EVENT_TYPES).toHaveLength(21);
-    expect(FORM_WAIT_EVENT_TYPES).toContain('step.clarified');
+    expect(FORM_WAIT_EVENT_TYPES).toHaveLength(23);
+    expect(FORM_WAIT_EVENT_TYPES).toEqual(
+      expect.arrayContaining([
+        'step.clarified',
+        'fix_loop.oscillation_detected',
+        'fix_loop.escalated',
+      ]),
+    );
     const eventParams = f.parameters[f.predicates.indexOf(eventPredicates[0]!)];
     expect(eventParams?.slice(0, 2)).toEqual([
       '00000000-0000-4000-8000-000000000001',

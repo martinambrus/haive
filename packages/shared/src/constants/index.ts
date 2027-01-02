@@ -14,6 +14,9 @@ export * from './activity-events.js';
 
 export const APP_NAME = 'Haive';
 
+/** A missing provider link can also mean dispatch failed before a provider was chosen. */
+export const NO_PROVIDER_LABEL = 'No provider (deleted or never dispatched)';
+
 /** Stable transport contract shared by Redis outage writers and readers. */
 export const REDIS_UNAVAILABLE_CODE = 'redis_unavailable';
 

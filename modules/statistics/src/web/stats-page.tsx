@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { NO_PROVIDER_LABEL } from '@haive/shared/constants';
 import type { ModulePageProps } from '@haive/web-kit/host';
 import { Card, CardDescription, CardHeader, CardTitle, Input } from '@haive/web-kit/ui';
 import { TabNav } from '@haive/web-kit/tabs';
@@ -853,7 +854,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                       className="grid grid-cols-[7rem_1fr_5.5rem] items-center gap-3"
                     >
                       <div className="min-w-0">
-                        <div className="truncate text-xs text-neutral-300">{p.provider}</div>
+                        <div className="text-xs text-neutral-300">{p.provider}</div>
                         <div className="font-mono text-[10px] text-neutral-400">
                           {formatTokensAtLeast(p.tokens.totalTokens, p.tokens.outputUnknownRuns)}
                         </div>
@@ -885,7 +886,8 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               <CardTitle>By provider</CardTitle>
               <CardDescription>
                 Token totals are normalised before providers are compared: codex and gemini report
-                input inclusive of the cached prefix, the rest exclusive.
+                input inclusive of the cached prefix, the rest exclusive. Deleted providers are
+                treated as exclusive, so their totals may count cached tokens twice.
               </CardDescription>
             </CardHeader>
             <div className="overflow-x-auto">
@@ -1394,7 +1396,9 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                             className="border-t border-neutral-800"
                           >
                             <td className="py-2 text-neutral-300">
-                              {t.provider ?? <span className="text-neutral-400">deleted</span>}
+                              {t.provider ?? (
+                                <span className="text-neutral-400">{NO_PROVIDER_LABEL}</span>
+                              )}
                             </td>
                             <td className="py-2 pl-3 font-mono text-xs">
                               {t.served === null ? (
@@ -1495,11 +1499,13 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                       <tbody>
                         {toolUsage.coverage.byProvider.map((p) => (
                           <tr
-                            key={p.provider ?? '(no provider)'}
+                            key={p.provider ?? NO_PROVIDER_LABEL}
                             className="border-t border-neutral-800"
                           >
                             <td className="py-2 font-mono text-xs text-neutral-200">
-                              {p.provider ?? <span className="text-neutral-400">no provider</span>}
+                              {p.provider ?? (
+                                <span className="text-neutral-400">{NO_PROVIDER_LABEL}</span>
+                              )}
                             </td>
                             <td className="py-2 text-right font-mono text-neutral-400">
                               {formatCount(p.total)}
