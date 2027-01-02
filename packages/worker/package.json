@@ -64,7 +64,7 @@
     "@haive/module-benchmarks": "workspace:*",
     "@haive/module-statistics": "workspace:*",
     "@haive/shared": "workspace:*",
-    "bullmq": "^6.7.16",
+    "bullmq": "^6.9.2",
     "dockerode": "^5.0.1",
     "drizzle-orm": "0.45.2",
     "ioredis": "^6.2.0",
