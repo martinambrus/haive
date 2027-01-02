@@ -12,7 +12,7 @@ export function orderingBlockerMessage(task: PlanOrderingProgress['activeTask'])
     return `${subject} is paused. Resume or cancel it before starting another.`;
   if (task?.status === 'waiting_user')
     return `${subject} is waiting for your input. Open its task to continue or cancel it.`;
-  if (task?.status === 'queued' || task?.status === 'created')
+  if (task?.status === 'queued')
     return `${subject} is queued. Open its task to follow or cancel it.`;
   if (task?.status === 'running')
     return `${subject} is already running. Open its task to follow or cancel it.`;

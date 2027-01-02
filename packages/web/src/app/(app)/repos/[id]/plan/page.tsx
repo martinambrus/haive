@@ -939,6 +939,12 @@ export default function PlanPage() {
               {ordering?.activeTaskId && (
                 <Link
                   href={`/tasks/${ordering.activeTaskId}`}
+                  onClick={() =>
+                    rememberTaskOrigin(
+                      `/tasks/${ordering.activeTaskId}`,
+                      planOrigin(repositoryId, selectedId),
+                    )
+                  }
                   className="text-xs text-indigo-300 hover:underline"
                 >
                   <InlineMarkdown body={orderingTitle} />

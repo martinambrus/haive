@@ -20,8 +20,8 @@ vi.mock('next/navigation', () => ({
 vi.mock('next/link', async () => {
   const { createElement } = await import('react');
   return {
-    default: ({ href, children }: { href: string; children?: unknown }) =>
-      createElement('a', { href }, children as never),
+    default: ({ href, children, ...props }: { href: string; children?: unknown }) =>
+      createElement('a', { href, ...props }, children as never),
   };
 });
 vi.mock('lucide-react', () => ({
@@ -61,7 +61,13 @@ vi.mock('@/components/project-state-conflicts-banner', () => ({
   ProjectStateConflictsBanner: () => null,
 }));
 
+vi.mock('@/lib/task-origin', () => ({
+  planOrigin: (repositoryId: string) => ({ repositoryId }),
+  rememberTaskOrigin: (...args: unknown[]) => net.origin(...args),
+}));
+
 const net = vi.hoisted(() => ({
+  origin: vi.fn(),
   snapshotAction: vi.fn(),
   lastError: null as string | null,
   sequence: vi.fn(),
@@ -617,4 +623,6 @@ it.each([
   );
   expect(links).toHaveLength(1);
   expect(textOf(links[0]!)).toMatch(wording);
+  fire.click(links[0]!);
+  expect(net.origin).toHaveBeenCalledWith('/tasks/blocking-order', { repositoryId: 'repo-1' });
 });

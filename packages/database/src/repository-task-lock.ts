@@ -148,7 +148,7 @@ export function findOpenPlanSequence(
 export type ReviveRefusal =
   | { reason: 'no-repository' }
   | { reason: 'root-claim'; claimKind: RootClaimKind | null }
-  | { reason: 'live-plan-sequence'; taskId: string }
+  | { reason: 'live-plan-sequence'; taskId: string; taskType: string }
   | { reason: 'live-upgrade'; taskId: string }
   | { reason: 'live-onboarding'; taskId: string };
 
@@ -215,7 +215,11 @@ export async function checkRevive(
     if (await retainsLiveAdmission(tx, taskId)) return null;
     if (isPlanOrderingTask(row.type)) {
       const other = await findOpenPlanSequence(tx, row.repositoryId, taskId);
-      if (other) return { task: row, refusal: { reason: 'live-plan-sequence', taskId: other.id } };
+      if (other)
+        return {
+          task: row,
+          refusal: { reason: 'live-plan-sequence', taskId: other.id, taskType: other.type },
+        };
     }
     if (isRootClaimLive(repo.rootClaimedAt))
       return {

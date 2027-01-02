@@ -579,3 +579,19 @@ describe('T594 M1: live workflow actions retain admission under a root claim', (
     expect(res.status, await res.text()).toBe(200);
   });
 });
+
+it.each(['plan_build', 'plan_sequence'])(
+  'Skip names a %s blocker without Retry wording',
+  async (type) => {
+    const revival = revivals[4]!;
+    setup('plan_sequence', revival, { type, status: 'running' });
+    const response = await revival.request();
+    expect(response.status).toBe(409);
+    const body = (await response.json()) as { error: string };
+    expect(body).toMatchObject({
+      taskId: OTHER,
+      error: expect.stringContaining(type === 'plan_build' ? 'plan build' : 'ordering pass'),
+    });
+    expect(body.error).not.toContain('retrying');
+  },
+);
