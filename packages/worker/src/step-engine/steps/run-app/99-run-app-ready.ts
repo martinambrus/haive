@@ -752,21 +752,21 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     // push failure must never block teardown. Uses the repo's bound credential.
     let pushed = false;
     let pushNote = '';
+    // Not best effort: a put-back that fails fails the step, and its Retry finishes it.
+    if (pushTo && detected.baseBranch) {
+      const target = await recordedBranch(workspace, detected.baseBranch);
+      if (reviewed) await assertGitPreviewBranch(workspace, reviewed, committed);
+      await warnStep(
+        ctx,
+        await putBackProjections({ ctx, worktree: workspace, branch: pushTo, target }),
+      );
+    }
     if (pushTo && !detected.originUrl) {
       // A session parked before destination previews has no approved address.
       const message = `The push was skipped because this session predates the destination check. ${PUSH_BY_HAND}`;
       pushNote = ` (${message})`;
       await warnStep(ctx, [message]);
     } else if (pushTo) {
-      // Not best effort: a put-back that fails fails the step, and its Retry finishes it.
-      if (detected.baseBranch) {
-        const target = await recordedBranch(workspace, detected.baseBranch);
-        if (reviewed) await assertGitPreviewBranch(workspace, reviewed, committed);
-        await warnStep(
-          ctx,
-          await putBackProjections({ ctx, worktree: workspace, branch: pushTo, target }),
-        );
-      }
       try {
         const task = await ctx.db.query.tasks.findFirst({
           where: eq(schema.tasks.id, ctx.taskId),

@@ -329,9 +329,9 @@ When a CLI switch restarts plan merge detection, Haive clears the previous confi
 asks for approval of the destination it reads.
 If a task with an existing origin loses its repository link, Gate 4 replaces the push checkbox
 with an explanation and refuses a requested push before restoring projections.
-If Run app has no destination saved from before the upgrade, Finish declines a requested push
-and explains how to push by hand, while plan Save & push asks for a refresh if Haive could
-not read origin.
+A Run app session parked before the upgrade has no saved destination, so Finish puts back
+Haive's files and refuses the push with steps to push by hand.
+Plan Save & push asks for a refresh if Haive could not read origin.
 
 ## Tree re-check at submit
 

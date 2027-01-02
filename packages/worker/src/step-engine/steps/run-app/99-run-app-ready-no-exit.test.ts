@@ -334,6 +334,27 @@ describe('run-app ready gate apply when a push is asked for', () => {
     expect(out.message).not.toMatch(/match|retry/i);
   });
 
+  it('puts back projections before refusing a push for a session parked before the origin check', async ({
+    onTestFinished,
+  }) => {
+    const repo = await makeRepo(true, false);
+    git(repo, ['branch', 'base']);
+    const putBack = vi.spyOn(branchRevert, 'putBackProjections').mockResolvedValue(['Restored']);
+    onTestFinished(() => putBack.mockRestore());
+    const { out, warning } = await apply(
+      repo,
+      { branch: 'main', baseBranch: 'base', originUrl: undefined },
+      { commit: false, push: true },
+    );
+    expect(out).toMatchObject({ finished: true, pushed: false });
+    expect(out.message).toMatch(/session predates.*by hand.*git push/i);
+    expect(putBack).toHaveBeenCalledWith(
+      expect.objectContaining({ branch: 'main', target: 'base' }),
+    );
+    expect(warning()).toMatch(/Restored.*session predates/is);
+    expect(out.message).not.toMatch(/match|retry/i);
+  });
+
   it('pushes the detected branch tip when a tag has the same name', async () => {
     const repo = await makeRepo(true, true);
     git(repo, ['tag', 'main']);
