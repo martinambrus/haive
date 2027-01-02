@@ -854,6 +854,31 @@ describe('buildKnowledgePrompt — the existing-file list is closed', () => {
 describe.skipIf(process.getuid?.() !== 0)(
   'KB ownership handoff under the root worker (T293)',
   () => {
+    it('hands the whole kept draft tree to the repository owner', async () => {
+      await chown(tmpRoot, 1000, 1001);
+      const bodyPath = '.haive/kb-draft/nested/topic.md';
+      await mkdir(path.dirname(path.join(tmpRoot, bodyPath)), { recursive: true });
+      await writeFile(path.join(tmpRoot, bodyPath), '## Rule\n\nKeep me.');
+      const result = await knowledgeAcquisitionStep.apply(makeCtx(tmpRoot), {
+        iteration: 0,
+        previousIterations: [],
+        detected: detectedStack(null, null),
+        formValues: { selectedTopics: ['INDEX'] },
+        llmOutput: [{ id: 'INDEX', title: 'Reserved', bodyPath }],
+      });
+      const kept = result.degradedNote!.match(/\.haive\/kb-kept\/[^\x60\s]+/)![0];
+      for (const rel of [
+        '.haive/kb-kept',
+        '.haive/kb-kept/.gitignore',
+        path.dirname(kept),
+        kept,
+        kept + '/nested',
+        kept + '/nested/topic.md',
+      ]) {
+        expect(await stat(path.join(tmpRoot, rel)), rel).toMatchObject({ uid: 1000, gid: 1001 });
+      }
+    });
+
     it('hands generated KB pages, nested directories and INDEX to the sandbox user without changing modes', async () => {
       await chown(tmpRoot, 1000, 1000);
       const result = await knowledgeAcquisitionStep.apply(makeCtx(tmpRoot), {

@@ -568,6 +568,18 @@ describe('08 global entries and descriptions', () => {
     expect(await readdir(kept)).toEqual(['topic.md']);
   });
 
+  it('passes the repository owner when creating kept directories and files', async () => {
+    const topic = await stagedTopic('INDEX');
+    const copy = vi.spyOn(fsSafe, 'copyFileNoFollow');
+    const write = vi.spyOn(fsSafe, 'writeFileNoFollow');
+    const { uid, gid } = (await fsSafe.lstatNoFollow(repo, ''))!.stats;
+    const out = await apply({ entries: [topic] }, { selectedTopics: ['INDEX'] });
+    const kept = path.relative(repo, keptDirectory(out.degradedNote));
+    const options = expect.objectContaining({ createParents: true, owner: { uid, gid } });
+    expect(write).toHaveBeenCalledWith(repo, '.haive/kb-kept/.gitignore', '*\n', options);
+    expect(copy).toHaveBeenCalledWith(repo, topic.bodyPath, repo, kept + '/topic.md', options);
+  });
+
   it('keeps unsaved drafts across 09_2 and 08 dispatches and repeated attempts', async () => {
     const keep = async () => {
       const topic = await stagedTopic('INDEX');

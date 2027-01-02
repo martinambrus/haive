@@ -263,6 +263,12 @@ export async function resolveBodies<T extends WithOptionalBodyPath>(
   return { resolved, failures };
 }
 
+async function repositoryOwner(repoPath: string) {
+  const root = await lstatNoFollow(repoPath, '', { strict: true });
+  if (!root) throw new Error('Repository root could not be read');
+  return { uid: root.stats.uid, gid: root.stats.gid };
+}
+
 /** Create a directory the SANDBOXED AGENT can write into.
  *
  *  The worker runs as root and the CLI sandbox runs as uid 1000, so a plain `mkdir` here
@@ -291,9 +297,7 @@ export async function prepareAgentWritableDir(
   await removeNoFollow(repoPath, relDir, { recursive: true });
   await ensureDirNoFollow(repoPath, relDir);
   try {
-    const owner = await lstatNoFollow(repoPath, '', { strict: true });
-    if (owner === null) throw new Error(`repository root ${repoPath} could not be read`);
-    const handOver = { uid: owner.stats.uid, gid: owner.stats.gid };
+    const handOver = await repositoryOwner(repoPath);
     // Every level we created, not just the leaf: `.haive/` is root-owned from earlier
     // steps and an unwritable parent defeats a writable child.
     for (const dir of ancestorsWithin(repoPath, abs)) {
@@ -308,17 +312,19 @@ export async function prepareAgentWritableDir(
  * for that replay. The next dispatch empties it before the agent writes again. */
 export async function keepKbDrafts(repoPath: string, taskId: string): Promise<string | null> {
   if (!(await readdirNoFollow(repoPath, KB_DRAFT_DIR, { strict: true }))?.length) return null;
+  const owner = await repositoryOwner(repoPath);
   const root = '.haive/kb-kept';
   const task = createHash('sha256').update(taskId).digest('hex');
   const kept = `${root}/${task}/${randomUUID()}`;
   // An initial onboarding commit stages the whole tree, including both copies.
   const ignore = `${KB_DRAFT_DIR}/.gitignore`;
   if (!(await lstatNoFollow(repoPath, ignore, { strict: true }))) {
-    await writeFileNoFollow(repoPath, ignore, '*\n', { mode: 'create-exclusive' });
+    await writeFileNoFollow(repoPath, ignore, '*\n', { mode: 'create-exclusive', owner });
   }
   await writeFileNoFollow(repoPath, `${root}/.gitignore`, '*\n', {
     createParents: true,
     replaceLeafLink: true,
+    owner,
   });
   let copied = false;
   for await (const file of walkFilesNoFollow(repoPath, KB_DRAFT_DIR)) {
@@ -330,6 +336,7 @@ export async function keepKbDrafts(repoPath: string, taskId: string): Promise<st
       `${kept}/${file.path}`,
       {
         createParents: true,
+        owner,
       },
     );
     copied = true;
