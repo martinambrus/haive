@@ -1740,6 +1740,22 @@ describe('CLI lease deadline controls', () => {
   );
 });
 
+it('uses the install directory from main to redact a failed one-shot', async () => {
+  const value = randomUUID();
+  await writeFile(join(dir, '.env'), `EXTRA=${value}\n`);
+  const actual = await vi.importActual<typeof run>('./run.js');
+  vi.mocked(run.phaseCommit).mockImplementationOnce(actual.phaseCommit);
+  h.dockerExec.mockImplementation(async (_cmd, args) => {
+    if (args[0] === 'run')
+      throw Object.assign(new Error('migration failed'), { code: 1, stderr: `rejected ${value}` });
+    return { stdout: '' };
+  });
+  expect(await main({ stackLock: quick })).toBe(1);
+  expect(console.log).toHaveBeenCalledWith(
+    expect.stringContaining('docker run failed (exit 1): rejected [redacted]'),
+  );
+});
+
 describe('early attempt history', () => {
   describe.each([false, true])('with a live run = %s', (live) => {
     it.each(['missing Redis URL', 'configuration', 'lock error', 'install id', 'overlay lookup'])(
@@ -1781,6 +1797,24 @@ describe('early attempt history', () => {
       },
     );
   });
+
+  it.each(['missing Redis URL', 'configuration'])(
+    'skips the early attempt for %s when the live-run check fails',
+    async (stage) => {
+      vi.mocked(journal.findLiveRun).mockRejectedValueOnce(new Error('journal unavailable'));
+      if (stage === 'missing Redis URL') {
+        vi.stubEnv('REDIS_URL', undefined);
+        expect(await main()).toBe(2);
+      } else {
+        const failure = new Error('configuration failed');
+        h.initialize.mockRejectedValueOnce(failure);
+        await expect(main()).rejects.toBe(failure);
+      }
+      expect(journal.findLiveRun).toHaveBeenCalledExactlyOnceWith(h.sql);
+      expect(journal.recordAttempt).not.toHaveBeenCalled();
+      expect(events()).toContain('attempt-record-failed');
+    },
+  );
 
   it('keeps the original outcome when the existing journal cannot accept an early attempt', async () => {
     vi.stubEnv('REDIS_URL', undefined);
