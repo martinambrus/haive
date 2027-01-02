@@ -26,6 +26,8 @@ vi.mock('../../../repo/worktree-remove.js', () => ({
 vi.mock('../../../repo/worktree-changes.js', async (original) => ({
   ...(await original<typeof import('../../../repo/worktree-changes.js')>()),
   readUncommittedChanges: vi.fn(async () => ({ count: 0, paths: [] })),
+  // This fixture models a retained worktree and fakes all repository IO.
+  worktreeGone: vi.fn(async () => false),
 }));
 vi.mock('../../../repo/worktree-claims.js', async (original) => ({
   ...(await original<typeof import('../../../repo/worktree-claims.js')>()),

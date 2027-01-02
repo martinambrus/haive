@@ -1637,7 +1637,9 @@ export async function resolveWorkspaceRoot(
   db: ReturnType<typeof getDb>,
   taskId: string,
   userId: string,
+  options: { probeAbsence?: boolean } = {},
 ): Promise<{
+  workspaceGone?: boolean;
   task: typeof schema.tasks.$inferSelect;
   /** The workspace: the task's worktree when it has one, else the repository root, else the
    *  repo-less task's scratch directory. */
@@ -1718,6 +1720,12 @@ export async function resolveWorkspaceRoot(
     relUnder(anchor, resolve(root));
   } catch {
     throw new HttpError(409, 'Task workspace is not inside its repository');
+  }
+  if (options.probeAbsence) {
+    // Strict mode distinguishes missing entries from unreadable or redirected paths.
+    const workspaceGone =
+      (await lstatNoFollow(anchor, relUnder(anchor, resolve(root)), { strict: true })) === null;
+    return { task, root: resolve(root), anchor, workspaceGone };
   }
   if (decision.kind === 'worktree' && worktreePath) {
     const entry = await lstatNoFollow(anchor, relUnder(anchor, resolve(worktreePath)), {
@@ -1873,4 +1881,21 @@ export async function propagateModelHealthCliToTaskDefault(
     by,
   });
   return true;
+}
+
+/** Only a successful anchored probe can remove workspace-dependent recovery choices. */
+export async function taskWorkspaceGone(
+  db: ReturnType<typeof getDb>,
+  taskId: string,
+  userId: string,
+): Promise<boolean> {
+  try {
+    return (
+      (await resolveWorkspaceRoot(db, taskId, userId, { probeAbsence: true })).workspaceGone ===
+      true
+    );
+  } catch {
+    // Missing ownership, an unresolved path, or a failed read is no proof of absence.
+    return false;
+  }
 }

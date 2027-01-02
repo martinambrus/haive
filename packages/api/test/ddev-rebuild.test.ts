@@ -1,3 +1,4 @@
+import * as fsSafe from '@haive/shared/fs-safe';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
@@ -7,6 +8,7 @@ import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import type { AppEnv } from '../src/context.js';
 const h = vi.hoisted(() => ({
   task: vi.fn(),
+  repo: vi.fn(),
   event: vi.fn(),
   step: vi.fn(),
   cli: vi.fn(),
@@ -18,6 +20,7 @@ vi.mock('../src/db.js', () => ({
   getDb: () => ({
     query: {
       tasks: { findFirst: h.task },
+      repositories: { findFirst: h.repo },
       taskEvents: { findFirst: h.event },
       taskSteps: { findFirst: h.step },
       cliInvocations: { findFirst: h.cli },
@@ -478,3 +481,61 @@ it.each(['completed', 'cancelled', 'running'])('refuses Keep for %s tasks', asyn
   expect((await resolve(keep)).status).toBe(409);
   expect(h.add).not.toHaveBeenCalled();
 });
+
+it.each(['restore', 'keep_live', 'discard_rename'])(
+  'checks a missing workspace before queueing %s',
+  async (action) => {
+    recovery();
+    h.task.mockResolvedValue({
+      ...(await h.task()),
+      repositoryId: 'repo',
+      worktreePath: '/repo/.haive/worktrees/task',
+      worktreeBranch: 'task',
+    });
+    h.repo.mockResolvedValue({ localPath: '/repo' });
+    h.event.mockResolvedValue({
+      id: eventId,
+      payload: { snapshot: action === 'discard_rename' ? 'haive-pre-rename-task-backup' : 'saved' },
+    });
+    const probe = vi.spyOn(fsSafe, 'lstatNoFollow').mockResolvedValue(null);
+    try {
+      const res = await resolve({ ...decision, action });
+      if (action === 'discard_rename') {
+        expect(res.status).toBe(202);
+        expect(h.add).toHaveBeenCalledOnce();
+      } else {
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ reason: 'workspace_gone', retryable: false });
+        expect(h.add).not.toHaveBeenCalled();
+      }
+    } finally {
+      probe.mockRestore();
+    }
+  },
+);
+
+it.each(['present', 'unreadable'] as const)(
+  'preserves recovery for a %s workspace',
+  async (state) => {
+    recovery();
+    h.task.mockResolvedValue({
+      ...(await h.task()),
+      repositoryId: 'repo',
+      worktreePath: '/repo/.haive/worktrees/task',
+      worktreeBranch: 'task',
+    });
+    h.repo.mockResolvedValue({ localPath: '/repo' });
+    h.event.mockResolvedValue({ id: eventId, payload: { snapshot: 'saved' } });
+    const probe = vi.spyOn(fsSafe, 'lstatNoFollow').mockImplementation(async () => {
+      if (state === 'unreadable') throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return { isDirectory: () => true } as never;
+    });
+    try {
+      for (const action of ['restore', 'keep_live'])
+        expect((await resolve({ ...decision, action })).status).toBe(202);
+      expect(h.add).toHaveBeenCalledTimes(2);
+    } finally {
+      probe.mockRestore();
+    }
+  },
+);

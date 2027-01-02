@@ -289,3 +289,29 @@ it.each(['haive-import-task', null])(
     expect(queued.mock.calls[0]?.[0]).toMatch(/kept/i);
   },
 );
+
+it('explains an already removed workspace when discarding a rename restore', async () => {
+  h.post.mockResolvedValueOnce({ ok: true, outcome: 'discard_rename' });
+  const queued = vi.fn();
+  render(
+    <DdevRebuildDialog
+      taskId="task"
+      recovery={{
+        eventId: 'event',
+        rename: true,
+        snapshot: 'saved',
+        discardOnly: true,
+        workspaceGone: true,
+      }}
+      onClose={() => {}}
+      onQueued={queued}
+    />,
+  );
+  expect(screen.getByRole('alertdialog').textContent).toContain('The workspace is gone');
+  expect(screen.getByRole('alertdialog').textContent).not.toContain('will be removed at cleanup');
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm choice' }));
+  await waitFor(() => expect(queued).toHaveBeenCalled());
+  expect(queued.mock.calls[0]![0]).toContain('workspace is gone');
+  expect(queued.mock.calls[0]![0]).not.toContain('stays until');
+});

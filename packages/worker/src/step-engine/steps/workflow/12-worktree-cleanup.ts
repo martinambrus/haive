@@ -329,6 +329,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       if (worktreePath)
         await assertWorktreeRestored(ctx.db, ctx.taskId, splitWorktreePath(worktreePath), {
           finishingTask: true,
+          workspaceGone: await worktreeGone(worktreePath),
           withoutRemoval: true,
           status: 'failed',
         });
@@ -1032,6 +1033,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       try {
         await assertWorktreeRestored(ctx.db, ctx.taskId, location, {
           finishingTask: true,
+          workspaceGone: await worktreeGone(d.worktreePath!),
           withoutRemoval: disposition === 'keep',
           status: 'failed',
         });

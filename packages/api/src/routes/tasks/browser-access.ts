@@ -23,6 +23,7 @@ import {
   type TaskAccessUnavailable,
 } from '@haive/shared';
 import { ideTarget, ensureIde } from '../../lib/ide-target.js';
+import { taskWorkspaceGone } from './_helpers.js';
 import { getDb } from '../../db.js';
 import { HttpError, type AppEnv } from '../../context.js';
 import { getRuntimeEnsureQueue, getRuntimeEnsureQueueEvents } from '../../queues.js';
@@ -322,6 +323,17 @@ browserAccessRoutes.post('/:id/ddev/resolve-restore', async (c) => {
         error: discardOnly(task.status)
           ? 'Only Discard rename restore is available for an ended task.'
           : 'Recovery needs a failed step or a step waiting for input.',
+      },
+      409,
+    );
+  if (action !== 'discard_rename' && (await taskWorkspaceGone(db, taskId, userId)))
+    return c.json(
+      {
+        ok: false,
+        reason: 'workspace_gone',
+        retryable: false,
+        error:
+          'The DDEV workspace is no longer at its original path. Restore and Keep the live database cannot run without it. Choose Cancel, or Discard rename restore for a rename backup.',
       },
       409,
     );

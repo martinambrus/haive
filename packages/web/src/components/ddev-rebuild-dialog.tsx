@@ -40,6 +40,7 @@ export interface DdevRecovery {
   probeOnly?: boolean;
   detachedVolume?: string;
   discardOnly?: boolean;
+  workspaceGone?: boolean;
   failed?: boolean;
 }
 
@@ -57,7 +58,7 @@ function recoveryForm(recovery: DdevRecovery): FormSchema {
           id: 'discard',
           label: 'Discard rename restore',
           default: false,
-          description: `Stop restoring ${snapshot}. The worktree and the backup inside it will be removed at cleanup. You will lose the pre-rename data.`,
+          description: `Stop restoring ${snapshot}. ${recovery.workspaceGone ? 'The workspace is gone, so its backup is no longer available at the original path.' : 'The worktree and the backup inside it will be removed at cleanup.'} You will lose the pre-rename data.`,
         },
       ],
       submitLabel: 'Confirm choice',
@@ -175,7 +176,10 @@ export function DdevRebuildDialog({
                 ? ' Retry or Skip the failed step.'
                 : ' Submit the waiting form to continue.')
             : response.outcome === 'discard_rename'
-              ? 'Rename restore discarded. The backup stays until worktree cleanup.' +
+              ? 'Rename restore discarded. ' +
+                (recovery.workspaceGone
+                  ? 'The workspace is gone; its backup is no longer available at the original path.'
+                  : 'The backup stays until worktree cleanup.') +
                 (recovery.failed ? ' Retry or Skip the failed step.' : '')
               : response.outcome === 'cleared'
                 ? 'No recovery snapshot was found. Check the database before continuing.'

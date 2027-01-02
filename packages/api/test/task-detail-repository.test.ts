@@ -1,3 +1,4 @@
+import * as fsSafe from '@haive/shared/fs-safe';
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -384,3 +385,47 @@ it('omits the PR binding from a successful rename', async () => {
   expect(JSON.parse(body).task).not.toHaveProperty('prRemoteUrl');
   expect(JSON.parse(body).task.title).toBe('Renamed');
 });
+
+// T1101: absence is structural; unreadable paths preserve recovery choices.
+it.each(['gone', 'present', 'unreadable'] as const)(
+  'limits page recovery choices only for a proven %s workspace',
+  async (state) => {
+    const probe = vi.spyOn(fsSafe, 'lstatNoFollow').mockImplementation(async () => {
+      if (state === 'unreadable') throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return state === 'gone' ? null : ({ isDirectory: () => true } as never);
+    });
+    try {
+      for (const rename of [false, true]) {
+        const f = setup({ writable: true, localPath: '/repo' });
+        f.patch(schema.tasks, TASK, {
+          status: 'failed',
+          currentStepId: '12-worktree-cleanup',
+          worktreePath: '/repo/.haive/worktrees/task',
+          worktreeBranch: 'task',
+        });
+        f.insert(schema.taskSteps, {
+          id: REPO,
+          taskId: TASK,
+          stepId: '12-worktree-cleanup',
+          round: 0,
+          status: 'failed',
+        });
+        f.insert(schema.taskEvents, {
+          taskId: TASK,
+          eventType: 'ddev.database.restore',
+          payload: { snapshot: rename ? `haive-pre-rename-${TASK}-backup` : 'saved' },
+        });
+        const res = await app.request(`/${TASK}`);
+        expect(res.status).toBe(200);
+        expect(((await res.json()) as { pendingRestore: unknown }).pendingRestore).toMatchObject({
+          canKeepLive: state !== 'gone' && !rename,
+          canResolve: state !== 'gone' || rename,
+          discardOnly: state === 'gone',
+          workspaceGone: state === 'gone',
+        });
+      }
+    } finally {
+      probe.mockRestore();
+    }
+  },
+);

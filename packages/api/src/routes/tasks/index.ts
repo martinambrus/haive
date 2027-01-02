@@ -183,6 +183,7 @@ import {
   sumTaskTokens,
   sumTaskProviderBreakdown,
   TASK_REPOSITORY_COLUMNS,
+  taskWorkspaceGone,
 } from './_helpers.js';
 import {
   resolveCostDisplay,
@@ -1315,6 +1316,7 @@ taskRoutes.get('/:id', async (c) => {
     task.ignoreSavedStepClis,
   );
   const pending = await pendingDatabaseRestore(db, task.id);
+  const workspaceGone = !!pending && (await taskWorkspaceGone(db, task.id, userId));
   const target = restoreTarget(
     task,
     stepRows.find((row) => row.stepId === task.currentStepId && row.round === task.currentRound),
@@ -1499,11 +1501,18 @@ taskRoutes.get('/:id', async (c) => {
           refusal: await latestRestoreRefusal(db, task.id, pending.obligationId),
           snapshot: pending.probeOnly ? null : pending.snapshot,
           rename: isRenameBackup(task.id, pending.snapshot),
-          discardOnly: discardOnly(task.status),
-          canKeepLive: !!target && !discardOnly(task.status) && canKeepLive(task.id, pending),
+          discardOnly: discardOnly(task.status) || workspaceGone,
+          workspaceGone,
+          canKeepLive:
+            !!target &&
+            !workspaceGone &&
+            !discardOnly(task.status) &&
+            canKeepLive(task.id, pending),
           failed: task.status === 'failed',
           canResolve:
-            !!target && (!discardOnly(task.status) || isRenameBackup(task.id, pending.snapshot)),
+            !!target &&
+            ((!workspaceGone && !discardOnly(task.status)) ||
+              isRenameBackup(task.id, pending.snapshot)),
           stepRowId: target?.stepRowId ?? null,
         }
       : null,

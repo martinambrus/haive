@@ -535,6 +535,54 @@ describe('task page: DDEV rebuild notice', () => {
     await poll(view);
     expect(textOf(view.tree())).not.toContain(message);
   });
+  it('explains Cancel when an ordinary restore has lost its workspace', async () => {
+    const step = { ...stepRow(), stepId: '07c-ddev-reconcile', status: 'failed' };
+    const view = await mount({ status: 'failed', currentStepId: step.stepId }, [step]);
+    const pending = {
+      eventId: 'event',
+      rename: false,
+      canResolve: false,
+      canKeepLive: false,
+      workspaceGone: true,
+    };
+    net.detail.pendingRestore = pending;
+    await poll(view);
+    expect(textOf(view.tree())).toMatch(/workspace is gone.*Cancel/);
+    expect(buttons(view.tree(), /resolve database restore/i)).toHaveLength(0);
+    pending.workspaceGone = false;
+    await poll(view);
+    expect(textOf(view.tree())).not.toContain('workspace is gone');
+  });
+  it('names Discard rename restore beside Cancel when a rename restore has lost its workspace', async () => {
+    const step = { ...stepRow(), stepId: '07c-ddev-reconcile', status: 'failed' };
+    const view = await mount({ status: 'failed', currentStepId: step.stepId }, [step]);
+    net.detail.pendingRestore = {
+      eventId: 'event',
+      rename: true,
+      discardOnly: true,
+      canResolve: true,
+      canKeepLive: false,
+      workspaceGone: true,
+    };
+    await poll(view);
+    expect(textOf(view.tree())).toMatch(
+      /Pre-rename database restore pending\. The workspace is gone; choose Discard rename restore, then Retry, or Cancel/,
+    );
+  });
+  it('does not tell an ended task to Cancel when its workspace is gone', async () => {
+    const view = await mount({ status: 'cancelled' }, []);
+    net.detail.pendingRestore = {
+      eventId: 'event',
+      rename: false,
+      canResolve: false,
+      canKeepLive: false,
+      workspaceGone: true,
+    };
+    await poll(view);
+    const text = textOf(view.tree());
+    expect(text).toContain('Database restore pending. The workspace is gone.');
+    expect(text).not.toMatch(/choose Cancel/);
+  });
   it('offers Keep in the pending banner only with structural eligibility', async () => {
     const step = { ...stepRow(), stepId: '07c-ddev-reconcile', status: 'failed' };
     const view = await mount({ status: 'failed', currentStepId: step.stepId }, [step]);

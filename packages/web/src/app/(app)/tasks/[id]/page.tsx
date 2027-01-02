@@ -2324,14 +2324,24 @@ export default function TaskDetailPage() {
           <div className="flex flex-wrap items-center gap-2 text-sm text-amber-300">
             <MarkdownView
               body={
-                pendingRestore.rename
-                  ? 'Pre-rename database restore pending.'
-                  : recovery?.canKeepLive
-                    ? (recovery.started
-                        ? 'The database restore may not have finished, so the tables may be incomplete. '
-                        : 'Database restore pending. ') +
-                      'If the runner has tables, you can choose Keep the live database.'
-                    : 'Database restore pending.'
+                pendingRestore.workspaceGone
+                  ? (pendingRestore.rename
+                      ? 'Pre-rename database restore pending. The workspace is gone'
+                      : 'Database restore pending. The workspace is gone') +
+                    // An ended task has no Cancel, and cancelling does not settle the restore.
+                    (!menu.includes('cancel')
+                      ? '.'
+                      : pendingRestore.rename
+                        ? '; choose Discard rename restore, then Retry, or Cancel to end the task and discard its live database.'
+                        : '; choose Cancel to end the task and discard its live database.')
+                  : pendingRestore.rename
+                    ? 'Pre-rename database restore pending.'
+                    : recovery?.canKeepLive
+                      ? (recovery.started
+                          ? 'The database restore may not have finished, so the tables may be incomplete. '
+                          : 'Database restore pending. ') +
+                        'If the runner has tables, you can choose Keep the live database.'
+                      : 'Database restore pending.'
               }
             />
             {pendingRestore.detachedVolume && (
