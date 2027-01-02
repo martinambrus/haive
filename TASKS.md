@@ -288,9 +288,11 @@ Leftovers (parked audit): a gitlink under a conflict partner path cannot be told
 
 ### T1088 · Parked audit bundle: step output sanitization
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:01Z · in review #2023 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2023 489b09671 04:45:24Z (install: worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T673 item 5 (the implementation summary strips fences with a hand-rolled regex instead of `scanFences`, so a fenced example can appear as the summary); T641 item 5 (a `fixLoopOnError` step's `done` row keeps an unscrubbed diagnosis that can show an internal storage path).
+
+Leftovers (parked audit): the live diagnosis still carries storage paths into `fix_loop.requested` and the oscillation and round-cap gate forms (`task-queue.ts` ~:3143, ~:3185, ~:3240, ~:3322); `conversationalReply` strips fences with the old regex (`_plan-prompt.ts` ~:271; minor); the salvage helper can take a JSON example quoted inside a `~~~~md` or four-backtick block as the report (`_fenced-json.ts`; minor); hand-rolled fence regexes remain in JSON salvage (`sub-agent-runner.ts` ~:252, `06_5-agent-discovery.ts` ~:915, `08-knowledge-acquisition.ts` ~:609-761, `09_5-skill-generation.ts` ~:515) and own fence pairing in `_citation-scrub.ts` ~:210, `_frontmatter.ts` ~:54, `cli-rules.ts` ~:155 (minor).
 
 ### T1087 · Parked audit bundle: DDEV recovery decisions
 
