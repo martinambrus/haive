@@ -280,9 +280,11 @@ Leftovers (T1095 reviews, 2027-01-02, all PRE-EXISTING, minor; not in this PR): 
 
 ### T1094 · Parked audit bundle: installer detection and uninstall identity
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:51Z · in review #2027 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2027 ea1191eb4 05:20:43Z (install: none; installer and updater only) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T674 item 13 (the updater's env-key reader misses the `KEY: value` env-file form), T704 (the install port probe sees only the first port of a published range), T674 item 46 (uninstall.sh and Docker Compose can read different install identities).
+
+Leftovers (parked audit): the generated legacy install scripts still do not clear inherited `HAIVE_INSTALL_ID`/`COMPOSE_PROJECT_NAME` (`install.sh` ~:1116-1117, ~:1181; `install.ps1` ~:939-940, ~:1006; kept out because generator edits need new hashes in `legacy-scripts.ts` and a new baseline in `install-channel.test.mjs`); the `./haive up` / `.\haive.ps1 up` helpers inherit the shell (`install/static/haive` ~:104, `haive.ps1` ~:75), so after a failed or `--no-start` install an exported identity sends a retry to the other install past the existing-data guard; an inherited `CONFIG_ENCRYPTION_KEY` or `POSTGRES_PASSWORD` would be used although `.env` does not hold it (`docker-compose.yml` ~:21, ~:136-187). Consequential; carried into T1102.
 
 ### T1093 · FNF[stats-lazy-tabs] · Statistics lazy tabs hide request failures behind Loading
 
