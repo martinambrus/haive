@@ -434,6 +434,20 @@ describe('08 global entries and descriptions', () => {
     );
   });
 
+  it('excludes a refused local path from the count of unconfirmed topics saved locally', async () => {
+    h.promote.mockResolvedValue(null);
+    const refused = entry({ id: '../escape', category: 'general', title: 'Refused rule' });
+    const out = await apply(
+      { entries: [entry(), refused] },
+      { selectedTopics: ['no-inline-svg', refused.id] },
+    );
+    expect(h.promote).toHaveBeenCalledTimes(2);
+    expect(out.written).toMatchObject([{ id: 'no-inline-svg', source: 'llm' }]);
+    expect(out.degradedNote).toMatch(
+      /2 topics and saved 1 locally .*1 not saved.*Refused rule.*local path refused/i,
+    );
+  });
+
   it('summarises unconfirmed global drafts with their final local outcomes', async () => {
     h.promote.mockResolvedValue(null);
     const out = await apply(
