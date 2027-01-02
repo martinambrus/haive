@@ -1502,6 +1502,7 @@ taskRoutes.get('/:id', async (c) => {
           snapshot: pending.probeOnly ? null : pending.snapshot,
           rename: isRenameBackup(task.id, pending.snapshot),
           discardOnly: discardOnly(task.status) || workspaceGone,
+          workspaceGone,
           canKeepLive:
             !!target &&
             !workspaceGone &&

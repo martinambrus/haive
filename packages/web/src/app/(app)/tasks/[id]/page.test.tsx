@@ -535,6 +535,24 @@ describe('task page: DDEV rebuild notice', () => {
     await poll(view);
     expect(textOf(view.tree())).not.toContain(message);
   });
+  it('explains Cancel when an ordinary restore has lost its workspace', async () => {
+    const step = { ...stepRow(), stepId: '07c-ddev-reconcile', status: 'failed' };
+    const view = await mount({ status: 'failed', currentStepId: step.stepId }, [step]);
+    const pending = {
+      eventId: 'event',
+      rename: false,
+      canResolve: false,
+      canKeepLive: false,
+      workspaceGone: true,
+    };
+    net.detail.pendingRestore = pending;
+    await poll(view);
+    expect(textOf(view.tree())).toMatch(/workspace is gone.*Cancel/);
+    expect(buttons(view.tree(), /resolve database restore/i)).toHaveLength(0);
+    pending.workspaceGone = false;
+    await poll(view);
+    expect(textOf(view.tree())).not.toContain('workspace is gone');
+  });
   it('offers Keep in the pending banner only with structural eligibility', async () => {
     const step = { ...stepRow(), stepId: '07c-ddev-reconcile', status: 'failed' };
     const view = await mount({ status: 'failed', currentStepId: step.stepId }, [step]);

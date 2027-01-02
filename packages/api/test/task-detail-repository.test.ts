@@ -421,6 +421,7 @@ it.each(['gone', 'present', 'unreadable'] as const)(
           canKeepLive: state !== 'gone' && !rename,
           canResolve: state !== 'gone' || rename,
           discardOnly: state === 'gone',
+          workspaceGone: state === 'gone',
         });
       }
     } finally {
