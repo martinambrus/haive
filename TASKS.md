@@ -340,9 +340,11 @@ Members (their text stays in the parent blocks): T664 item 15 (the RAG playgroun
 
 ### T1069 · Parked audit bundle: validation and runtime verification
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T22:07Z · in review #2002 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2002 b4e4f898f 02:58:35Z (install: worker; the ddev-runner image rebuilds itself on its content hash) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T601 item 9 (a `.ddev` path component anywhere triggers a reconcile round), T601 item 8 (a writable tool-only prompt step can edit after validation), T1003 item 26 remainder (an unsuccessful gate 2 verification probe can leave the browser marked available).
+
+Leftovers (parked audit): core tool-only agents between 07b and gate 3 (`08c-code-review.ts`, `08c2-code-audit.ts`, `08d-adversarial-qa.ts`) can edit through the shell without triggering a validation recheck (consequential); tool-only prompt steps get no test-edit capture (`step-runner.ts` `writingPass`); a DDEV desktop start failure after the ensure still reaches the implementer as a live-browser reason; 08a's first desktop navigation and `runtime-ensure-queue.ts` give the exec the same 30 s as the goto (minor).
 
 ### T1068 · Parked audit bundle: statistics accuracy
 
