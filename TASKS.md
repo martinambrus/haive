@@ -162,9 +162,11 @@ Leftovers (found in review, not fixed; PRE-EXISTING): other DAG markers still ne
 
 ### T1077 · Parked audit bundle: historical time and cost accounting
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:22Z · in review #2011 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2011 84ba2ad14 02:15:45Z (install: libs, then api and web) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T668 sub-item "per-provider rows drop stored costs after a provider is deleted" (`shared/src/stats-server/cost.ts` `if (!row.provider) continue;`, so the Money total and its rows disagree), T668 sub-item "waits parked at fix-loop escalation gates emit no `step.waiting_form`" (their waiting time is missing from the report).
+
+Leftovers (minor, parked audit): a redelivered or stale-submitted escalation gate re-park adds a false unmeasured wait and restarts the clock (`worker/src/queues/task-queue.ts` resumePark/repark calling handleResult with waiting_form, `shared/src/stats/time-cost.ts` ~:125); `/summary` totals and the cache ratio can still overcount stored rows of a deleted provider (using stored totals was tried and reverted: an antigravity total excludes cache reads); the re-offer after a refused CLI choice is still unmeasured (T1095).
 
 ### T1079 · Parked audit bundle: editor teardown and repository cleanup
 
