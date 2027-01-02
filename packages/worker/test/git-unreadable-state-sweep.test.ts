@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { failGit, type FakeGit } from './support/fake-git.js';
+import { restoreProjectData } from '../src/repo/clone.js';
+import { GitOperationUnreadableError } from '../src/repo/git-operation.js';
 
 const h = vi.hoisted(() => ({ written: [] as string[] }));
 vi.mock('../src/project-state/sync.js', () => ({
@@ -184,6 +186,19 @@ describe('the project-state sweep when git cannot be read', () => {
       reason: 'recovery',
     });
     expect(outbox(FIRST).lastError).toMatch(/git rev-parse/);
+    expect(h.written).toEqual([]);
+  });
+
+  it('surfaces the Git diagnosis when restoring an unreadable private replacement', async () => {
+    const original = await checkout();
+    const replacement = await checkout();
+    const { db, outbox } = setup([original]);
+    shim = await failGit(['rev-parse', '--git-path'], { until: 1 });
+
+    const result = restoreProjectData(db, FIRST, replacement);
+    await expect(result).rejects.toBeInstanceOf(GitOperationUnreadableError);
+    await expect(result).rejects.toThrow(/git rev-parse --git-path MERGE_HEAD failed in /);
+    expect(outbox(FIRST).lastError).toBeNull();
     expect(h.written).toEqual([]);
   });
 

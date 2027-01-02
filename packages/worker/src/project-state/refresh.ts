@@ -127,6 +127,7 @@ async function refreshInTurn(
     if (await gitOperationInProgress(repoPath)) return { outcome: 'held', reason: 'git_operation' };
     await recoverProjectStateWrite(db, repositoryId, repoPath, expectedCheckout);
   } catch (err) {
+    if (replacementPath !== undefined && err instanceof GitOperationUnreadableError) throw err;
     if (
       err instanceof ProjectStateRecoveryHeldError ||
       err instanceof GitOperationUnreadableError
