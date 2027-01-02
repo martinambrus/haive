@@ -2425,6 +2425,32 @@ describe('gate-2 verification results read from 08', () => {
     },
   );
 
+  it('limits rerun evidence to the latest 12 completed step rows', async () => {
+    const taskId = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+    });
+    fake.insert(schema.tasks, { id: taskId });
+    stored(passedRun, passedRun);
+    for (let round = 0; round <= 12; round++)
+      fake.insert(schema.taskSteps, {
+        taskId,
+        stepId: '08-phase-5-verify',
+        round,
+        status: 'done',
+        output: { testReruns: [{ classification: 'not-rerun', reason: 'unreadable' }] },
+      });
+    const context = { ...(ctx as object), taskId, db: fake.db, round: 12 } as never;
+    const detected = await gate2VerifyApprovalStep.detect!(context);
+    const form = gate2VerifyApprovalStep.form!(context, detected)!;
+    const rows = form.statusSummary?.filter((row) => row.statusLabel === 'NOT RERUN');
+    expect(rows).toHaveLength(12);
+    expect(rows?.[0]?.label).toContain('round 12 ');
+    expect(rows?.at(-1)?.label).toContain('round 1 ');
+  });
+
   it('shows both failure rerun outputs and elapsed time at gate 2 without changing approval', async () => {
     const taskId = 'aaaaaaaa-0000-4000-8000-000000000001';
     const fake = createFakeDb({

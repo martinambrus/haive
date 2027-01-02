@@ -63,7 +63,11 @@ afterEach(async () => {
 
 async function apply(
   reported: string[],
-  { iteration = 0, ...over }: Record<string, unknown> & { iteration?: number } = {},
+  {
+    iteration = 0,
+    previousIterations = [],
+    ...over
+  }: Record<string, unknown> & { iteration?: number } = {},
 ) {
   const infra = await scanTestInfra(ws);
   return testManagementStep.apply(ctx, {
@@ -84,7 +88,7 @@ async function apply(
     },
     formValues: { action: 'manage', runTests: true },
     iteration,
-    previousIterations: [],
+    previousIterations,
     llmOutput: { tests_created: reported, tests_updated: [], tests_deleted: [], notes: '' },
   } as never);
 }
@@ -455,6 +459,47 @@ describe('08b: the not-run note shows data as literal markdown', () => {
 });
 
 describe('failure rerun in a selective group', () => {
+  it('quotes a Jest title for a raw DDEV rerun in 08b', async () => {
+    await put('jest.config.js');
+    m.ddevExec
+      .mockResolvedValueOnce({
+        exitCode: 1,
+        output:
+          "FAIL a.test.js\n  ● don't ; echo\nTest Suites: 1 failed, 1 total\nTests: 1 failed, 1 total",
+      })
+      .mockResolvedValueOnce({ exitCode: 0, output: 'Tests: 1 passed, 1 total' });
+    const out = await apply(['a.test.js'], { ddev: true });
+    expect(m.ddevExec.mock.calls[1]?.[1]).toBe(
+      "'exec' '--raw' '--' 'npx' 'jest' '--runTestsByPath' 'a.test.js' '--testNamePattern' '^(?:don'\\''t ; echo)$'",
+    );
+    expect(out.testsPassed).toBe(true);
+  });
+
+  it('carries flaky evidence once across tester passes and drops superseded failures', async () => {
+    await put('jest.config.js');
+    const flaky = {
+      classification: 'flaky',
+      framework: 'jest',
+      ids: ['a.test.js > price'],
+      durationMs: 10,
+      firstOutput: 'failed',
+      rerunOutput: 'passed',
+    };
+    const prior = {
+      testsCreated: ['a.test.js'],
+      testsUpdated: [],
+      testsDeleted: [],
+      testReruns: [flaky, { ...flaky, classification: 'failed' }],
+    };
+    const first = await apply([], { iteration: 1, previousIterations: [{ applyOutput: prior }] });
+    expect(first.testReruns).toEqual([flaky]);
+    const second = await apply([], {
+      iteration: 2,
+      previousIterations: [{ applyOutput: prior }, { applyOutput: first }],
+    });
+    expect(second.testReruns).toEqual([flaky]);
+  });
+
   it('refuses a first run that wrote its golden file', async () => {
     await haive();
     const snapshot = vi.mocked(readValidationSnapshot);

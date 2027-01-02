@@ -39,3 +39,33 @@ it('keeps the path and title within 80 characters on read and on replay', async 
   expect(names[0]).toMatch(/^packages\/a+…a+ > handles a refund$/);
   expect(flakyTestsContext([id])).toContain(names[0]!);
 });
+
+it('drops an expired check with room for more names', async () => {
+  expect(FLAKY_HISTORY_LIMITS.days).toBe(30);
+  const { ctx, task, step } = history();
+  const prior = task(33);
+  step(prior, 'expired', 31);
+  step(prior, 'recent', 29, 1);
+  expect(await recentFlakyTests(ctx)).toEqual(['recent']);
+});
+
+it('limits the earlier tasks before looking up checks', async () => {
+  expect(FLAKY_HISTORY_LIMITS.tasks).toBe(25);
+  const { ctx, task, step } = history();
+  step(task(4), 'older task', 1);
+  step(task(3), 'newer task', 2);
+  expect(await recentFlakyTests(ctx, { ...FLAKY_HISTORY_LIMITS, tasks: 1 })).toEqual([
+    'newer task',
+  ]);
+});
+
+it('limits the latest completed rows before collecting names', async () => {
+  expect(FLAKY_HISTORY_LIMITS.steps).toBe(50);
+  const { ctx, task, step } = history();
+  const prior = task(3);
+  step(prior, 'older check', 2);
+  step(prior, 'newer check', 1, 1);
+  expect(await recentFlakyTests(ctx, { ...FLAKY_HISTORY_LIMITS, steps: 1 })).toEqual([
+    'newer check',
+  ]);
+});

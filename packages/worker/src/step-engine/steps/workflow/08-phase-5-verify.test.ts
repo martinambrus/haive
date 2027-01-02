@@ -802,6 +802,23 @@ describe('phase5VerifyStep.apply', () => {
     },
   );
 
+  it('quotes the PHPUnit regex for a raw DDEV rerun in 08', async () => {
+    ddevExec
+      .mockResolvedValueOnce({
+        exitCode: 1,
+        output: 'F 1 / 1 (100%)\n1) PriceTest::testPrice\nTests: 1, Assertions: 1, Failures: 1.',
+      })
+      .mockResolvedValueOnce({ exitCode: 0, output: 'OK (1 test, 1 assertion)' });
+    const out = await runApply(
+      { test: buildVerifyCommand({ runner: 'phpunit' }, true) },
+      { runTest: true },
+    );
+    expect(slotExecs()[1]?.[1]).toBe(
+      "exec --raw -- 'vendor/bin/phpunit' '--filter' '/^(?:PriceTest::testPrice)$/'",
+    );
+    expect(out.passed).toBe(true);
+  });
+
   it('failure rerun never treats output as shell syntax', async () => {
     ddevExec.mockResolvedValueOnce({
       exitCode: 1,
