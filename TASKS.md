@@ -427,9 +427,11 @@ Leftovers from the build review, PRE-EXISTING and minor, parked as lows (resume 
 
 ### T1092 · Parked audit bundle: upgrade failure reporting
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:25Z · in review #2026 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2026 56194f694 09:23:23Z (install: the updater image ships with the next release; nothing to restart on a dev install) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T674 item 12 (Compose diagnostics kept for pull, up and stop failures are stored without removing installation settings), T674 item 17 (two updater failure paths store the raw error text), T538 item 4 (some updater refusals record no attempt; the cases the updater can record itself).
+
+Leftovers (parked audit): commit-phase failures are not journaled, in T1102 item 1; short refs, a truncated capture fragment and the `$NAME` fail-closed case are minor (parked, resume on a report).
 
 ### T1091 · Parked audit bundle: base synchronization target
 
