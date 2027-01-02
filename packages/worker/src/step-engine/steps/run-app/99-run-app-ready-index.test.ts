@@ -225,3 +225,23 @@ it('offers Commit for new edits after recovery and commits them on top of the la
   expect(await git(repo, ['show', 'HEAD:a.txt'])).toBe('second edit\n');
   expect(await git(repo, ['log', '-1', '--format=%s'])).toBe('second edit\n');
 });
+
+it('shows the recovered form during a stopped merge when no reviewed entry is stale', async () => {
+  const { repo, ctx, detected } = await setup();
+  // Stop after Git refreshed the index but before the worker can record success.
+  const real = gitExec.gitRun;
+  const fault = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    const result = await real(...args);
+    if (args[1][0] === 'reset' && result.code === 0) throw new Error('worker stopped');
+    return result;
+  });
+  await expect(finish(ctx, detected)).rejects.toThrow('worker stopped');
+  fault.mockRestore();
+  const other = await git(repo, ['commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'other']);
+  await git(repo, ['merge', '--no-ff', '--no-commit', other.trim()]);
+  expect(await git(repo, ['diff', '--cached', '--name-only'])).toBe('');
+  const fresh = await runAppReadyStep.detect!(ctx);
+  expect(fresh.landedCommit?.commit).toBe((await git(repo, ['rev-parse', 'HEAD'])).trim());
+  expect(runAppReadyStep.form!(ctx, fresh)!.submitLabel).toBe('Finish and tear down');
+  expect(await git(repo, ['rev-parse', 'MERGE_HEAD'])).toBe(other);
+});

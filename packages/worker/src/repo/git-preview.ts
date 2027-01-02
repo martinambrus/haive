@@ -258,12 +258,6 @@ export async function refreshGitPreviewIndex(
 ): Promise<void> {
   // An empty path list would select the whole-index form of reset.
   if (!preview.paths.length) return;
-  const open = await openGitOperation(cwd);
-  if (open !== null)
-    throw new Error(
-      `The reviewed commit landed. Finish or abort the open ${gitOperationWord(open)} before refreshing its index.`,
-    );
-
   // Only entries still at the parent can be stale. Comparing against disk would lose
   // a staged removal, a partially staged edit or an unresolved conflict on Retry.
   const changed = await gitRun(
@@ -291,6 +285,13 @@ export async function refreshGitPreviewIndex(
     for (let p = entry; p && p !== '.'; p = path.posix.dirname(p)) moved.add(p);
   }
   const pending = preview.paths.filter((p) => !moved.has(p));
+  if (pending.length) {
+    const open = await openGitOperation(cwd);
+    if (open !== null)
+      throw new Error(
+        `The reviewed commit landed. Finish or abort the open ${gitOperationWord(open)} before refreshing its index.`,
+      );
+  }
   // A branch can advance while we check the operation state and the index.
   const tip = await gitRun(cwd, ['rev-parse', '--verify', 'HEAD']);
   await assertGitPreviewBranch(cwd, preview, true);

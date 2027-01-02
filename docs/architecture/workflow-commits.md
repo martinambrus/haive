@@ -264,7 +264,8 @@ Selecting Push again resumes any unfinished put-back before
 pushing. A push failure remains a best-effort note. With the original form still present,
 apply also recognises a landed preview by parent and tree and rechecks the reviewed bytes.
 
-The refresh refuses an open Git operation. It resets only reviewed paths whose index entries
+The refresh refuses an open Git operation only when there are entries to reset. It resets
+only reviewed paths whose index entries
 still match the parent (`diff-index --cached`), preserving other staged versions, removals,
 conflicts and projections. It rechecks the tip and branch before the reset. A failed refresh
 fails the step even during detection. A different branch or foreign tip gets a fresh preview.
