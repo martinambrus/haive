@@ -50,7 +50,7 @@ describe('learning provenance record', () => {
     expect(updated.provenance.updates[0]).toStrictEqual(old.updates[0]);
     expect(updated.provenance.updates[1]).toMatchObject(first);
   });
-  it.each(['a-->b', 'a\nb', 'a\rb', 'a\u2028b', 'a\u2029b', ' ', 'a'.repeat(257)])(
+  it.each(['a-->b', 'a<b', 'a>b', 'a\nb', 'a\rb', 'a\u2028b', 'a\u2029b', ' ', 'a'.repeat(257)])(
     'writes null only for the unsafe identity (case %#)',
     (unsafe) => {
       const inserted = stampLearningRecord(body, null, { ...first, cli: unsafe });
@@ -67,6 +67,11 @@ describe('learning provenance record', () => {
       expect(learningContent(corrected)).toBe(body + 'Correction.\n');
     },
   );
+  it('keeps a CLI id at its 64-character cap', () => {
+    const cli = 'a'.repeat(64);
+    const record = parseLearningRecord(stampLearningRecord(body, null, { ...first, cli }));
+    expect(record.provenance.origin).toMatchObject({ cli });
+  });
   it('bounds CLI and model values independently and writes explicit nulls when unknown', () => {
     const inserted = stampLearningRecord(body, null, {
       ...first,
