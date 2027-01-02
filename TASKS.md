@@ -176,6 +176,54 @@ Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` sw
 
 Leftovers (parked audit): task end only logs an editor removal failure and still removes the worktree the editor may mount (`task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595; consequential); repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757, `app-runner.ts` ~:909-930 swallows its failures; consequential); a failed workspace removal only warns and the cleanup row is still deleted (~:5815-5818; consequential); an unlabelled legacy task editor whose task row is gone is not listed as owned (`runtime-runner-ownership.ts` ~:49-72; minor).
 
+### T1116 · Gate 4 approval form lists the push address (T1082 follow-up)
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T08:39Z · building · kind: feature · found: owner morning Q&A 2027-01-02 (T1082)
+
+T1082 made gate 4 refuse a push when origin has a second fetch or push address, or a push rewrite, but the approval form still shows only the first address. Show the push address (and say when it differs from the fetch address or would be refused) on the approval form, so the person sees what will be refused before approving. Owner answer: yes, show it.
+
+### T1117 · verification-lessons P5: property and differential tests in 08b's test prompt
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T08:39Z · building · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P5)
+
+Prompt only. 08b's create step may add property tests (round-trip, invariants, idempotence, equivalence with a naive version) where the changed code has that shape and the repository has or can use a library, and differential tests for refactor and migration tasks with the fork point's code as the oracle. A new test dependency goes through the dependency policy. Verification: prompt tests; rollback: prompt text.
+
+### T1118 · self-improvement-memory P2: CLI and model in learning provenance
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T08:39Z · building · kind: feature · found: owner approval 2027-01-02 lifted the P3-trigger gate (`docs/plans/self-improvement-memory-lessons.md` P2)
+
+Add the CLI family and model of the writing invocation to the P1.2 provenance stamp on step 11 learnings (`docs/architecture/learning-reconcile.md`, "Learning provenance"), so a person and any later consolidation can weigh a learning written under another model.
+
+### T1119 · verification-lessons P4: rerun a failing test once to classify it as flaky, and the no-retry rule
+
+status: open · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P4)
+
+Rule in 08b's fix prompt and `BEHAVIOUR_FIX_LINES` (never skip, add a fixed wait, add a retry or rerun until green; say so with evidence when the root cause is not found; delete a test only with a written reason the gate shows), kept out of `DEFAULT_AGENT_RULES`. When 08 or 08b fails, rerun only the failing tests once on the unchanged tree; a failure that passes on the rerun is flaky, spends no fix round, shows at gate 2 with both outputs and joins a per-repository flaky list. Verification and rollback as in the plan.
+
+### T1120 · verification-lessons P7: outcome after merge
+
+status: open · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P7)
+
+Record per task whether its PR merged, closed unmerged or was reverted later; detect a revert structurally (inverse patch id), never by message wording. Write the outcome as a task event, show it in statistics and surface it to the next task's step 11 on the same repository.
+
+### T1121 · verification-lessons P6: grade the review against known bugs, recall by stage
+
+status: open · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P6)
+
+Requirements added to `aide2-harness-lessons` P8, built on the frozen input harness in `step-benchmark-suite.md` (benchmark suite: coordinate with TASKS_01, which owns it). Pinned trees with one-sentence answer keys, a clean control set, a separate tuning set, recall reported for raw 08c findings, after refutation and open at gate 2, and the cheap field metric of re-opened `dismissed_refuted` findings.
+
+### T1122 · verification-lessons P8-P10: learning provenance and occurrence bar, prune by use, a feature map
+
+status: open · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P8, P9, P10; lower priority, build in that order)
+
+P8: optional provenance fields on global-KB entries, step guidance and repo learnings, and an occurrence bar (two tasks or a detecting replay) for suggesting a house-rule promotion. P9: prune by use. P10: a feature map and richer 08a evidence. See the plan for each phase's verification and rollback.
+
+### T1123 · refactoring-economics P1: replay a task on a refactored tree (shared replay harness)
+
+status: open · kind: feature · found: owner approval 2027-01-02 (`docs/plans/refactoring-economics-lessons.md` P1)
+
+Owner: real replays approved with a hard stop of $50 of provider spend in total; state the estimate before the first run. D2/D3: a product surface if useful to users, otherwise one replay harness shared with `parsimony-lessons` P3 (TASKS_01), run as a dev-install script. Start with the shared script harness and a zero-token recorder dry run; propose a product surface only if the first measurement shows a cost difference users could act on.
+
 ### T1108 · FNF[legacy-worktree]: legacy worktree owners lose their evidence on reset; branch admission is check-then-act (+1)
 
 status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:27Z · item 1 built and reviewed twice (stacked on T1105's PR #2039; its PR opens after #2039 merges); item 2 split out to T1113 · kind: fix · found: T1105 review 2027-01-02
