@@ -198,13 +198,13 @@ Members (their text stays in the parent blocks): T640 item 10 (the symbol and ba
 
 ### T1089 · Parked audit bundle: git merge diagnostics and restoration
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:02Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:02Z · in review #2022 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T792 item 5 (a transient git read skips a requested squash as a mismatch); T584 item 3 (a merge-side nested-repository refusal is only logged, so the fixer repeats the same prompt); T640 item 3 (failed ownership or mode restores during relocation are swallowed).
 
 ### T1088 · Parked audit bundle: step output sanitization
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:01Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:01Z · in review #2023 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T673 item 5 (the implementation summary strips fences with a hand-rolled regex instead of `scanFences`, so a fenced example can appear as the summary); T641 item 5 (a `fixLoopOnError` step's `done` row keeps an unscrubbed diagnosis that can show an internal storage path).
 
@@ -265,9 +265,11 @@ Members (their text stays in the parent blocks): T678 item 1 (a module's local s
 
 ### T1078 · Parked audit bundle: onboarding reset ownership
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:22Z · in review #2009 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2009 b3e9cdd09 01:49:31Z (install: api, worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T657 item 5 (`11-final-review.ts` writes `.claude/onboarding-review.md`, which no onboarding commit stages, so the reset says Haive has no record of writing it), T657 item 6 (the reset says "quarantined agents" for `skills-legacy` too).
+
+Leftovers (found in review, not fixed; PRE-EXISTING): Retry then Stop loses the review claim; step 11 overwrites the review; empty LLM output is recorded as an LLM result; a first commit with no git includes the review; the provenance wording in the doc (minor).
 
 ### T1076 · Parked audit bundle: run app review recovery
 
