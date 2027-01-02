@@ -534,3 +534,28 @@ under `enforce` fails the step; under `observe` it only warns.
 
 Not gated: gate 1 and gate 3, the gate 2 that a gate 3 insight cycle skips, and `quick_bugfix`, which
 has no gate 2.
+
+## Task outcomes
+
+Admin → Workflow → **Task outcomes** (`TASK_OUTCOMES_ENABLED`, default off) enables collection,
+the Statistics card and [Step 11](learning-reconcile.md) context. Turning it off retains existing
+events and stops the sweep. The ordinary PR workflow and its claim observations remain independent.
+
+The existing PR poll writes `outcome.merged` or `outcome.closed_unmerged` with the PR state in one
+transaction. The event carries the PR number and landed SHA when known. Its time is the forge merge
+time when available, otherwise the observation time. One stable id per task and PR makes replay a
+no-op. A direct push alone adds no PR event.
+
+At most hourly the same worker checks the last 30 days of merges and recorded pushes (11a, pushed
+step 12 feature landings and committed Run app pushes). It reads the fetched default branch
+(`origin/HEAD`, otherwise the configured repository branch, using the local branch if there is no
+tracking ref). It never fetches. The sweep visits up to 200 first-parent commits across repositories
+and rotates the starting repository. It compares `git patch-id --stable` of the reversed landing
+diff against each later patch, using the first parent as the previous base for a merge. Missing
+SHAs, unavailable parents, oversized patches, history outside the scan and partial reverts can leave
+a revert undetected. A match writes one `outcome.reverted` per task and landed SHA with both SHAs
+and the reverting commit's date. Subjects play no part.
+
+Step 11 gets up to five recent reversions or unmerged closures from earlier tasks of the same
+owner on this repository. Task id, date and single-line title travel inside the untrusted fence.
+All three events stay out of Activity.
