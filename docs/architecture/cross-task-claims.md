@@ -578,8 +578,9 @@ cannot announce. Pickup and launch check the projection and both fresh switches 
 A stale queued prompt is superseded and rebuilt. An outage defers delivery and a confirmed
 disable retires unsent notices.
 
-Codex turn acceptance, a successful prompt write to stdin, or a provider response or
-successful completion for argv records `prompted`. That proves handoff only. Recovery
+Codex app-server turn acceptance or the first real provider reply on any other transport
+records `prompted`. Without a reply, only an exit of zero can confirm a recorded stdin write
+or a successful argv completion. That proves handoff only. Recovery
 runs before selection, at boot and every minute, up to 100 addresses per pass. It repairs
 legacy `pending` rows, leaves live runs alone and returns pre-launch failures without
 spending a replay. A crash after launch without evidence gets one replay, then
