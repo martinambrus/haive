@@ -76,7 +76,7 @@ describe.each(cases)('invocation by id on a $status task (active=$active)', (row
         .soft(await response.json())
         .toMatchObject({ error: expect.stringMatching(/started|running/i) });
     expect.soft(h.publish).toHaveBeenCalledTimes(target ? 1 : 0);
-    expect(fake.rows(schema.taskEvents)).toHaveLength(target ? 1 : 0);
+    expect(fake.rows(schema.taskEvents)).toHaveLength(0);
   });
 });
 

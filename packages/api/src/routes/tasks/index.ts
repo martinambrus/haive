@@ -2095,16 +2095,6 @@ taskRoutes.post('/:id/steer-active-cli', async (c) => {
   if (!active) throw new HttpError(409, 'No running CLI invocation to steer');
   if (!active.steerable) throw new HttpError(409, 'This CLI run is not steerable');
 
-  // Round correlates the steer to the fix/revision round in the mining digest.
-  let round = 0;
-  if (active.taskStepId) {
-    const step = await db.query.taskSteps.findFirst({
-      where: eq(schema.taskSteps.id, active.taskStepId),
-      columns: { round: true },
-    });
-    round = step?.round ?? 0;
-  }
-
   // Deliver to the worker forwarder (it writes the NDJSON user-message to stdin).
   // The channel payload is JSON {id,text}; the forwarder writes only the text and
   // uses the id to report consumption back to the viewer.
@@ -2115,18 +2105,6 @@ taskRoutes.post('/:id/steer-active-cli', async (c) => {
   if (subscribers === 0) {
     throw new HttpError(409, 'This CLI run is not accepting steers');
   }
-  // Persist as a mineable friction signal (the learning step grounds in these).
-  await appendTaskEvent(db, id, active.taskStepId, 'steering.nudge', {
-    text,
-    targetStepId: active.taskStepId,
-    // WHICH run was steered, not just which step. A step can hold many invocations (a
-    // retry, a multi-agent fan-out), and without this the terminal can only filter by step
-    // — so every panel replayed every panel's steers and misattributed what each agent was
-    // actually told.
-    invocationId: active.id,
-    round,
-    source: 'ui',
-  });
   logger.info({ taskId: id, invocationId: active.id }, 'steer-active-cli');
   return c.json({ ok: true, invocationId: active.id });
 });

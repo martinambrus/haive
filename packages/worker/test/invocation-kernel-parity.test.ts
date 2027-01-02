@@ -343,6 +343,7 @@ async function production(
   status: string[],
   policy?: 'allow' | 'forbid',
   softTimeout = false,
+  taskId: string | null = null,
 ) {
   const args: Parameters<typeof executeCliSpec> = [
     spec,
@@ -358,7 +359,7 @@ async function production(
     [{ containerPath: '/fixture/mask', content: '' }],
     [],
     (s) => status.push(s),
-    null,
+    taskId,
     'inv-fixture',
     ['--mcp-config', '/fixture/mcp.json'],
     (u) => usage.push(u),
@@ -640,3 +641,85 @@ describe('new execution seams', () => {
     expect(outcome.errorMessage).toContain('codex app-server transport failed');
   });
 });
+
+it.each([false, true])(
+  'records only written human nudges (event failure=%s)',
+  async (eventFailure) => {
+    const events: unknown[] = [];
+    const insert = vi.fn(() => ({
+      values: async (event: unknown) => {
+        if (eventFailure) throw new Error('event store unavailable');
+        events.push(event);
+      },
+    }));
+    boundary.db.mockReturnValue({
+      query: {
+        cliInvocations: { findFirst: async () => ({ taskStepId: 'step-fixture' }) },
+        taskSteps: { findFirst: async () => ({ round: 3 }) },
+      },
+      insert,
+    } as never);
+    const stdin: string[] = [];
+    boundary.run.mockImplementation(async (spec: SandboxRunSpec) => {
+      const emit = (id: string, system = false) =>
+        boundary.subscriber!.emit(
+          'message',
+          'steer:in:inv-fixture',
+          JSON.stringify({ id, text: id, system }),
+        );
+      emit('before-stdin');
+      const writable = {
+        writable: true,
+        write: (line: string) => {
+          stdin.push(line);
+          return true;
+        },
+        end: () => {
+          writable.writable = false;
+        },
+      };
+      spec.onStdinWritable?.(writable as never);
+      emit('written');
+      emit('wind-down', true);
+      await vi.advanceTimersByTimeAsync(0);
+      spec.onStdoutChunk?.(
+        jsonl(assistant, { type: 'result', subtype: 'success', result: 'ANSWER' }),
+      );
+      emit('after-result');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(insert).toHaveBeenCalledTimes(1);
+      return result('');
+    });
+    const outcome = await production(
+      { command: 'claude', args: [], env: {}, outputFormat: 'claude-stream-json', steerable: true },
+      [],
+      [],
+      undefined,
+      false,
+      'task-fixture',
+    );
+    expect(outcome.errorMessage).toBeNull();
+    expect(stdin).toHaveLength(2);
+    expect(events).toEqual(
+      eventFailure
+        ? []
+        : [
+            expect.objectContaining({
+              taskId: 'task-fixture',
+              taskStepId: 'step-fixture',
+              eventType: 'steering.nudge',
+              payload: {
+                text: 'written',
+                targetStepId: 'step-fixture',
+                invocationId: 'inv-fixture',
+                round: 3,
+                source: 'ui',
+              },
+            }),
+          ],
+    );
+    boundary.db.mockImplementation(() => {
+      throw new Error('unexpected database access');
+    });
+  },
+);
