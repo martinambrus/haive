@@ -34,7 +34,7 @@ export function formatSteerLine(text: string): string {
   return `\r\n\x1b[94m[you] ${text.replace(/\r?\n/g, '\n      ')}\x1b[0m\r\n`;
 }
 
-/** Build the `onWritten` sink for a steerable invocation. */
+/** Build the written/dropped steer echo sink for a steerable invocation. */
 export function createSteerEcho(deps: {
   invocationId: string;
   clean: CleanTranscriptBuffer;

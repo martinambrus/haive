@@ -464,8 +464,8 @@ export function CliStreamViewer({
           }
           break;
         case 'steer': {
-          // The user's own turn, echoed back by the worker at the moment it reached the CLI's
-          // stdin. Rendered in BOTH surfaces: as a turn in the transcript, and as a line in
+          // The user's own turn, echoed by the worker when written or dropped. A drop is
+          // marked not delivered; a written steer renders as a turn and as a line in
           // the byte stream, so neither tab shows the model answering a question that appears
           // nowhere. Deliberately not `setHasOutput` — that gates the "Waiting for CLI
           // output…" overlay, which is a statement about the CLI, and a terminal showing only
