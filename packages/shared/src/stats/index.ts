@@ -10,3 +10,4 @@ export * from './check-runs.js';
 export * from './files-read.js';
 export * from './verification.js';
 export * from './gate-observed.js';
+export * from './change-size.js';

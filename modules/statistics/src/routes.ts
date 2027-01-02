@@ -25,6 +25,7 @@ import {
   recordedEstimateHours,
 } from '@haive/shared';
 import {
+  buildDeliveredChangeSizes,
   buildTaskTimeBreakdown,
   buildFilesRead,
   buildUnusedReport,
@@ -1782,6 +1783,40 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         topFailing: failingSteps.map((r) => ({ stepId: r.stepId, count: Number(r.n) || 0 })),
       },
       events: Object.fromEntries(eventRows.map((r) => [r.eventType, Number(r.n) || 0])),
+    });
+  });
+
+  statsRoutes.get('/change-size', async (c) => {
+    const q = parseStatsQuery(c.req.query());
+    if (q.allUsers && c.get('userRole') !== 'admin') {
+      throw new HttpError(403, 'Admin access required for install-wide statistics');
+    }
+    const events = await ctx.db
+      .select({
+        id: schema.taskEvents.id,
+        taskId: schema.taskEvents.taskId,
+        eventType: schema.taskEvents.eventType,
+        payload: schema.taskEvents.payload,
+      })
+      .from(schema.taskEvents)
+      .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskEvents.taskId))
+      .where(
+        and(
+          ...taskScopeFilter(q, c.get('userId')),
+          inArray(schema.taskEvents.eventType, [
+            'change_size.delivered',
+            'change_size.delivery_invalidated',
+            'change_size.delivery_reverted',
+          ]),
+        ),
+      );
+    return c.json({
+      range: {
+        from: new Date(q.fromMs).toISOString(),
+        to: new Date(q.toMs).toISOString(),
+        timeZone: q.timeZone,
+      },
+      ...buildDeliveredChangeSizes(events, q),
     });
   });
 

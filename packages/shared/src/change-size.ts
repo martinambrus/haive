@@ -2,12 +2,16 @@
 import { Parser, Language, type Node, type Tree } from 'web-tree-sitter';
 import { fileURLToPath } from 'node:url';
 
-export const CHANGE_SIZE_VERSION = 1;
-/** Exact dependency pins; the manifest parity control guards upgrades. */
-export const CHANGE_SIZE_DEPENDENCIES = {
-  runtimeVersion: '0.27.3',
-  grammarPackageVersion: '0.3.1',
-} as const;
+export {
+  CHANGE_SIZE_VERSION,
+  CHANGE_SIZE_DEPENDENCIES,
+  changeSizeLanguage,
+} from './change-size-contract.js';
+import {
+  CHANGE_SIZE_VERSION,
+  changeSizeLanguage,
+  type LanguageName,
+} from './change-size-contract.js';
 export const CHANGE_SIZE_LIMITS = {
   maxBytes: 1024 * 1024,
   maxUnits: 100_000,
@@ -15,7 +19,7 @@ export const CHANGE_SIZE_LIMITS = {
   workBudget: 1_000_000,
   timeoutMicros: 250_000,
 } as const;
-export type LanguageName = 'python' | 'php' | 'typescript' | 'tsx' | 'javascript';
+export type { LanguageName } from './change-size-contract.js';
 export interface FileTexts {
   path: string;
   base: string | Uint8Array | null;
@@ -46,26 +50,6 @@ interface Unit {
   structural: string;
   row: number;
 }
-const EXTENSIONS: Record<string, LanguageName> = {
-  py: 'python',
-  php: 'php',
-  module: 'php',
-  inc: 'php',
-  install: 'php',
-  theme: 'php',
-  profile: 'php',
-  engine: 'php',
-  ts: 'typescript',
-  mts: 'typescript',
-  cts: 'typescript',
-  tsx: 'tsx',
-  js: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  jsx: 'javascript',
-};
-export const changeSizeLanguage = (path: string): LanguageName | undefined =>
-  EXTENSIONS[path.split('.').pop()?.toLowerCase() ?? ''];
 
 const EXCLUDED_SEGMENTS = new Set([
   'test',

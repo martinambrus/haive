@@ -3,7 +3,7 @@
 The statistics module's page at `/m/statistics` (`modules/statistics/src/web/stats-page.tsx`; `/stats`
 redirects there) and its dashboard widget (`src/dashboard/stats-widget.tsx`) both read the
 statistics module's api (`modules/statistics/src/routes.ts`, mounted by the module loader at
-`/m/statistics/*` behind the same auth), eleven endpoints sharing one query parser
+`/m/statistics/*` behind the same auth), twelve endpoints sharing one query parser
 (`query.ts`: 30-day default, `MAX_RANGE_DAYS` 731, IANA zone validated against `Intl`, repo /
 task-class / provider facets, and an `allUsers` flag each ROUTE re-checks against the caller's
 role because the parser has no access to it). Every arithmetic answer is a pure function in
@@ -33,7 +33,7 @@ module page rendered by the host's `DashboardRenderer` with no compiled React: i
 the caller's own rows, and take the module's `defaultWindow` setting as the window. A declared spec
 carries fixed endpoint strings, so they cannot follow the page's time zone: days are cut in UTC.
 
-**`/summary` + `/timeline` are fetched for every tab; the other nine endpoints are lazy**, so an
+**`/summary` + `/timeline` are fetched for every tab; the other ten endpoints are lazy**, so an
 unopened tab costs nothing. A new section belongs on a tab that already pays for its data —
 `/m/statistics/tasks` exists as its own endpoint for exactly this reason rather than as extra fields on
 `/timeline`. Both pages resolve `timeZone` and the relative-preset clock on the CLIENT only and
@@ -614,8 +614,10 @@ Insight revises remain outside the implementation fix cap and never write `fix_l
 ## Delivered change size
 
 Gate 3 writes version-2 `change_size.delivered` task events with its owned terminal transition;
-apply only prepares the measurement (`recordDeliveredSize`, `_change-size.ts`). No chart reads it yet,
-and no measurement reader consumes the earlier unversioned events. The server-safe
+apply only prepares the measurement (`recordDeliveredSize`, `_change-size.ts`). The lazy authenticated
+`GET /m/statistics/change-size` route joins events to owner/repository/task-class scoped tasks,
+re-checks admin-only `allUsers`, and passes batched history to `buildDeliveredChangeSizes` in
+`@haive/shared/stats`. Earlier unversioned events never count. No chart reads this route yet. The server-safe
 `@haive/shared/delivered-size` schema defines task, step row, generation, round, outcome, terminal
 acceptance and delivery time. A deterministic primary key also binds task epoch, outcome and delivered SHA;
 replays use on-conflict-do-nothing. The event and terminal update commit together under the existing
@@ -628,8 +630,14 @@ insight continuation and unknown. Only committed and accepted clean tree outcome
 SHA and successful terminal transition are accepted. A clean skip can accept precommitted DAG work;
 a dirty skip cannot. Rounds do not add up. Worker and API resets append structural
 `change_size.delivery_invalidated` events in their reset transaction, retaining history. A reader
-must select the task's latest terminal outcome or invalidation before its reporting window; latest
-unknown or invalidated evidence suppresses older measurements. Missing rows and legacy events do not
+selects the task's latest terminal outcome before applying `[from,to)` to `acceptedAt`; latest
+unknown or invalidated evidence suppresses older measurements. Delivery attempts order by task epoch,
+round, then generation; ambiguous ties are excluded. Event `created_at` is transaction start and
+cannot order concurrent finalization and reset transactions. New tombstones snapshot
+`invalidatedEventIds` under the reset's held step locks, naming the delivered records they invalidate.
+Fresh deliveries not named by that reset remain eligible. Old tombstones without IDs conservatively
+suppress the same step row's matching or earlier generations, including ambiguous same-generation
+recovery deliveries; historical transaction order cannot be recovered. Missing rows and legacy events do not
 prove acceptance. Partial and approximate flags exclude incomplete totals from headline comparisons;
 unknown is never zero. `writers` retains each started code-writing invocation, including failed and superseded
 passes whose edits can survive retries. Before enqueue, `invocation.purpose` events record structural
@@ -644,6 +652,20 @@ among authors. `outerFixRounds` counts `fix_loop.started` events through capture
 zero for a captured lifecycle; incomplete lifecycle attribution stays null. Attribution reads share
 U1a's deadline and finalization fence and remain observational. Rollback stops enriched recording
 and reading; retained events remain in place and old envelopes stay unclassified.
+The aggregation partitions task-language observations by language and counter/runtime/grammar
+versions, using the counter's shared browser-safe language contract. Each panel contains CLI × served
+model rows with signed median net, median churn, n, median snapshot outer fix rounds with its own n,
+and a low-sample flag below five. Unknown fix rounds remain null; a complete zero diff is valid.
+Mixed, not-recorded and unclassified authors stay distinct, with provider facets applied only after
+full-task classification. Partial, approximate, unsupported-version, missing-author and missing-measurement
+populations are disclosed separately, never replaced with zero. Per-panel exclusions accompany numeric
+rows; `excludedPanels` retains exclusions even when a panel has no numeric sample. Global exclusions
+also disclose legacy/malformed events and latest unaccepted, invalidated or reverted task outcomes. Only supported counter version 1
+measurements enter numeric panels; runtime/grammar versions remain separate. The label is
+"Unpaired: different tasks" with no best-model field. A version-1 `change_size.delivery_reverted`
+contract naming `deliveryEventId` excludes that delivery; no writer emits it today, so external Git
+reversions remain undetected. Removing the route and stats export stops reading retained evidence;
+no index or migration is added.
 It does not cover per-round or per-issue sizes, attribution of hand edits, changes after gate 3,
 implementation reverts, older tasks or commits a reused branch already held.
 A failed fork lookup leaves a clean skip declined or nothing to commit, since an unknown fork point does not prove a delivery.

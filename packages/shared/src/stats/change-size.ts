@@ -1,0 +1,349 @@
+import { deliveredSizeSchema, type DeliveredSize } from '../delivered-size.js';
+import { CHANGE_SIZE_VERSION, changeSizeLanguage } from '../change-size-contract.js';
+
+export interface DeliveryEvent {
+  id: string;
+  taskId: string;
+  eventType: string;
+  payload: unknown;
+}
+export interface ChangeSizeOptions {
+  fromMs: number;
+  toMs: number;
+  cliProviderId?: string | null;
+}
+type Attribution = 'pure' | 'mixed' | 'not_recorded' | 'unclassified';
+export interface ChangeSizeRow {
+  attribution: Attribution;
+  cliName: string | null;
+  served: string | null;
+  medianNet: number | null;
+  medianChurn: number | null;
+  n: number;
+  medianFixRounds: number | null;
+  fixRoundsN: number;
+  lowSample: boolean;
+}
+type Exclusion =
+  | 'malformed'
+  | 'legacy'
+  | 'invalidated'
+  | 'reverted'
+  | 'not_accepted'
+  | 'ambiguous'
+  | 'partial'
+  | 'approximate'
+  | 'unsupported_version'
+  | 'missing_author'
+  | 'missing_measurement'
+  | 'not_recorded'
+  | 'unclassified';
+function median(values: number[]): number | null {
+  if (!values.length) return null;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid]! : sorted[mid - 1]! / 2 + sorted[mid]! / 2;
+}
+function classify(writers: NonNullable<DeliveredSize['writers']>) {
+  if (writers.some((w) => w.role === 'unclassified' || !w.invocationId)) return 'unclassified';
+  if (writers.some((w) => !w.cliName || !w.served)) return 'not_recorded';
+  return new Set(writers.map((w) => JSON.stringify([w.cliName, w.served]))).size === 1
+    ? 'pure'
+    : 'mixed';
+}
+function compare(a: DeliveredSize, b: DeliveredSize) {
+  return a.epoch - b.epoch || a.round - b.round || a.generation - b.generation;
+}
+
+/** One terminal task snapshot per language; event insertion clocks do not order reset transactions. */
+export function buildDeliveredChangeSizes(
+  events: readonly DeliveryEvent[],
+  options: ChangeSizeOptions,
+) {
+  const excluded: Record<Exclusion, number> = {
+    malformed: 0,
+    legacy: 0,
+    invalidated: 0,
+    reverted: 0,
+    not_accepted: 0,
+    ambiguous: 0,
+    partial: 0,
+    approximate: 0,
+    unsupported_version: 0,
+    missing_author: 0,
+    missing_measurement: 0,
+    not_recorded: 0,
+    unclassified: 0,
+  };
+  const tasks = new Map<string, { event: DeliveryEvent; value: DeliveredSize }[]>();
+  const tombstones = new Map<string, DeliveredSize[]>();
+  const reverted = new Map<string, Set<string>>();
+  const seen = new Set<string>();
+  const unreadableTasks = new Set<string>();
+  for (const event of events) {
+    if (seen.has(event.id)) continue;
+    seen.add(event.id);
+    if (event.eventType === 'change_size.delivery_reverted') {
+      const p = event.payload as { version?: unknown; deliveryEventId?: unknown } | null;
+      if (p?.version === 1 && typeof p.deliveryEventId === 'string') {
+        const ids = reverted.get(event.taskId) ?? new Set<string>();
+        ids.add(p.deliveryEventId);
+        reverted.set(event.taskId, ids);
+      }
+      continue;
+    }
+    if (!['change_size.delivered', 'change_size.delivery_invalidated'].includes(event.eventType))
+      continue;
+    const parsed = deliveredSizeSchema.safeParse(event.payload);
+    if (!parsed.success || parsed.data.taskId !== event.taskId) {
+      const raw = event.payload as {
+        version?: unknown;
+        terminal?: unknown;
+        taskId?: unknown;
+      } | null;
+      if (
+        raw?.terminal === true &&
+        raw.taskId === event.taskId &&
+        typeof raw.version === 'number' &&
+        raw.version >= 2
+      )
+        unreadableTasks.add(event.taskId);
+      const version = (event.payload as { version?: unknown } | null)?.version;
+      excluded[
+        version === undefined ? 'legacy' : version === 2 ? 'malformed' : 'unsupported_version'
+      ]++;
+      continue;
+    }
+    const value = parsed.data;
+    if (!value.terminal) continue;
+    if (event.eventType === 'change_size.delivery_invalidated') {
+      const list = tombstones.get(event.taskId) ?? [];
+      list.push(value);
+      tombstones.set(event.taskId, list);
+    } else {
+      const list = tasks.get(event.taskId) ?? [];
+      list.push({ event, value });
+      tasks.set(event.taskId, list);
+    }
+  }
+  type Sample = { net: number; churn: number; fixes: number | null };
+  const panels = new Map<
+    string,
+    {
+      language: string;
+      counterVersion: number;
+      runtimeVersion: string;
+      grammarPackageVersion: string;
+      rows: Map<
+        string,
+        {
+          attribution: Attribution;
+          cliName: string | null;
+          served: string | null;
+          samples: Sample[];
+        }
+      >;
+    }
+  >();
+  const panelExclusions = new Map<string, Partial<Record<Exclusion, number>>>();
+  for (const [taskId, candidates] of tasks) {
+    if (unreadableTasks.has(taskId)) continue;
+    candidates.sort((a, b) => compare(b.value, a.value));
+    const { event, value: v } = candidates[0]!;
+    if (candidates[1] && compare(v, candidates[1].value) === 0) {
+      excluded.ambiguous++;
+      continue;
+    }
+    if (
+      (tombstones.get(taskId) ?? []).some((t) =>
+        t.invalidatedEventIds
+          ? t.invalidatedEventIds.includes(event.id)
+          : t.taskStepId === v.taskStepId && t.generation >= v.generation,
+      )
+    ) {
+      excluded.invalidated++;
+      continue;
+    }
+    if (reverted.get(taskId)?.has(event.id)) {
+      excluded.reverted++;
+      continue;
+    }
+    if (!v.accepted) {
+      excluded.not_accepted++;
+      continue;
+    }
+    const instant = Date.parse(v.acceptedAt!);
+    if (!Number.isFinite(instant) || instant < options.fromMs || instant >= options.toMs) continue;
+    const writers = v.writers?.filter((w) => !['read_only', 'base_sync_fixer'].includes(w.role));
+    const attribution: Attribution = writers?.length ? classify(writers) : 'unclassified';
+    if (options.cliProviderId && !writers?.some((w) => w.providerId === options.cliProviderId))
+      continue;
+    const reasons: Exclusion[] = [];
+    const reject = (reason: Exclusion) => {
+      excluded[reason]++;
+      reasons.push(reason);
+    };
+    let omit = false;
+    if (!writers?.length) {
+      reject('missing_author');
+      omit = true;
+    }
+    if (
+      v.counterVersion !== CHANGE_SIZE_VERSION ||
+      !v.runtimeVersion ||
+      !v.grammarPackageVersion ||
+      (v.measurement.result && v.measurement.result.version !== v.counterVersion)
+    ) {
+      reject('unsupported_version');
+      omit = true;
+    }
+    if (
+      v.partial ||
+      (v.measurement.result?.total.nullFiles ?? 0) > 0 ||
+      v.measurement.result?.files.some((f) => f.size === null)
+    ) {
+      reject('partial');
+      omit = true;
+    }
+    if (
+      v.approximate ||
+      v.measurement.result?.total.approximate ||
+      v.measurement.result?.files.some((f) => f.size?.approximate)
+    ) {
+      reject('approximate');
+      omit = true;
+    }
+    if (v.measurement.state !== 'measured' || !v.measurement.result) {
+      reject('missing_measurement');
+      omit = true;
+    }
+    if (omit) {
+      const files = v.measurement.result?.files ?? v.measurement.files ?? [];
+      for (const language of new Set(
+        files.map((f) => changeSizeLanguage(f.path)).filter(Boolean),
+      )) {
+        const key = JSON.stringify([
+          language,
+          v.counterVersion,
+          v.runtimeVersion,
+          v.grammarPackageVersion,
+        ]);
+        const counts = panelExclusions.get(key) ?? {};
+        for (const reason of reasons) counts[reason] = (counts[reason] ?? 0) + 1;
+        panelExclusions.set(key, counts);
+      }
+      continue;
+    }
+    if (attribution === 'not_recorded' || attribution === 'unclassified') excluded[attribution]++;
+    const languages = new Map<string, { net: number; churn: number }>();
+    let invalid = false;
+    for (const f of v.measurement.result!.files) {
+      const language = changeSizeLanguage(f.path);
+      const s = f.size;
+      if (
+        !language ||
+        !s ||
+        s.net !== s.added - s.deleted ||
+        s.churn !== s.added + s.deleted ||
+        !Number.isFinite(s.net) ||
+        !Number.isFinite(s.churn)
+      ) {
+        invalid = true;
+        break;
+      }
+      const sum = languages.get(language) ?? { net: 0, churn: 0 };
+      sum.net += s.net;
+      sum.churn += s.churn;
+      languages.set(language, sum);
+    }
+    if (invalid) {
+      excluded.malformed++;
+      continue;
+    }
+    for (const [language, size] of languages) {
+      const key = JSON.stringify([
+        language,
+        v.counterVersion,
+        v.runtimeVersion,
+        v.grammarPackageVersion,
+      ]);
+      const panel = panels.get(key) ?? {
+        language,
+        counterVersion: v.counterVersion!,
+        runtimeVersion: v.runtimeVersion!,
+        grammarPackageVersion: v.grammarPackageVersion!,
+        rows: new Map(),
+      };
+      const cliName = attribution === 'pure' ? writers![0]!.cliName : null;
+      const served = attribution === 'pure' ? writers![0]!.served : null;
+      const rowKey = JSON.stringify([attribution, cliName, served]);
+      const row = panel.rows.get(rowKey) ?? {
+        attribution,
+        cliName,
+        served,
+        samples: [] as Sample[],
+      };
+      row.samples.push({ ...size, fixes: v.outerFixRounds });
+      panel.rows.set(rowKey, row);
+      panels.set(key, panel);
+    }
+  }
+  return {
+    label: 'Unpaired: different tasks' as const,
+    observationUnit: 'task-language',
+    caveat:
+      'Gate-3 accepted deliveries; no recorded implementation revert. Haive does not currently record general code reversions; external git reversions and later edits are not detected.',
+    excluded,
+    excludedPanels: [...panelExclusions.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, counts]) => {
+        const [language, counterVersion, runtimeVersion, grammarPackageVersion] = JSON.parse(
+          key,
+        ) as [string, number | null, string | null, string | null];
+        return {
+          language,
+          counterVersion,
+          runtimeVersion,
+          grammarPackageVersion,
+          excluded: counts,
+        };
+      }),
+    panels: [...panels.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, p]) => ({
+        excluded:
+          panelExclusions.get(
+            JSON.stringify([
+              p.language,
+              p.counterVersion,
+              p.runtimeVersion,
+              p.grammarPackageVersion,
+            ]),
+          ) ?? {},
+        language: p.language,
+        counterVersion: p.counterVersion,
+        runtimeVersion: p.runtimeVersion,
+        grammarPackageVersion: p.grammarPackageVersion,
+        rows: [...p.rows.values()]
+          .map((r): ChangeSizeRow => {
+            const fixes = r.samples.flatMap((s) => (s.fixes === null ? [] : [s.fixes]));
+            return {
+              attribution: r.attribution,
+              cliName: r.cliName,
+              served: r.served,
+              medianNet: median(r.samples.map((s) => s.net)),
+              medianChurn: median(r.samples.map((s) => s.churn)),
+              n: r.samples.length,
+              medianFixRounds: median(fixes),
+              fixRoundsN: fixes.length,
+              lowSample: r.samples.length < 5,
+            };
+          })
+          .sort(
+            (a, b) =>
+              (b.medianChurn ?? 0) - (a.medianChurn ?? 0) ||
+              JSON.stringify(a).localeCompare(JSON.stringify(b)),
+          ),
+      })),
+  };
+}
