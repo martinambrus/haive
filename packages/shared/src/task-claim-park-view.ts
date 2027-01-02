@@ -5,6 +5,7 @@ import { claimResumeSchema } from './task-claim-continuation.js';
 import { claimsEnabled } from './task-claims.js';
 import {
   boundClaimPaths,
+  CLAIM_COMPONENT_ID,
   MAX_TASK_CLAIM_FILES,
   type TaskClaimParkView,
 } from './task-claim-paths.js';
@@ -116,11 +117,7 @@ export async function readTaskClaimPark(
       );
     const ids = [
       ...new Set(
-        edges
-          .flatMap((row) => row.componentIds ?? [])
-          .filter((id) =>
-            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
-          ),
+        edges.flatMap((row) => row.componentIds ?? []).filter((id) => CLAIM_COMPONENT_ID.test(id)),
       ),
     ];
     const nodes = ids.length

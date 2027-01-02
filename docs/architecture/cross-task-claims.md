@@ -479,6 +479,21 @@ one `task.claim_new_overlap` event on each of the two tasks (`recordNewOverlaps`
   flag comes only with the write that first adds the file to a list, so a peer that was not live then (failed,
   later retried) is not flagged for files already listed.
 
+## Slice 4 storage
+
+Migration `0273` adds `task_claim_events` (one fact or announcement per publication key)
+and `task_claim_event_deliveries` (one matched subset and delivery history per event and
+receiving task). Deleting the source task removes the event and all its deliveries. Deleting
+a receiver removes only its deliveries. The summary can be scrubbed while retaining the key
+and scrub time. No retention job runs yet. The nullable `cli_invocations.claim_context`
+column grants nothing on existing rows.
+
+`projectTaskClaimEvent` checks the event, receiver and repository before returning the fact
+label or announcement kind, matched paths and component names. Only tasks that shared an
+owner at publication and still belong to that owner can see the source task id, title and
+unscrubbed summary. `CROSS_TASK_ANNOUNCE_ENABLED` defaults to `false`. There is no reader
+or admin control yet, and no running task publishes or consumes these rows.
+
 ## Rollback
 
 Switch the kill switch off to stop every read and write, except a pending landing hand-back
@@ -488,3 +503,4 @@ forward only ([Database migrations](migrations.md)). Reverting the releases, pla
 with the switch off no new park is written. A plan with a batch journal must finish or be replanned before the partial
 execution code is reverted: the older executor ignores the journal, so it would dispatch the issues that still wait on
 a holder.
+Migration `0273` is also additive and rolls forward only.

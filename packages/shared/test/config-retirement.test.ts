@@ -120,6 +120,16 @@ describe('retired Redis configuration on boot', () => {
     expect(redis.store.get(CONFIG_KEYS.CROSS_TASK_HOLDER_IDLE_MINUTES)).toBe('90');
   });
 
+  it('seeds cross-task announcements off and preserves a stored value', async () => {
+    const key = CONFIG_KEYS.CROSS_TASK_ANNOUNCE_ENABLED;
+    expect(key).toBe('config:workflow:crossTaskAnnounceEnabled');
+    await boot();
+    expect(redis.store.get(key)).toBe('false');
+    redis.store.set(key, 'true');
+    await boot();
+    expect(redis.store.get(key)).toBe('true');
+  });
+
   it('leaves the store and removal logs unchanged on the next boot', async () => {
     for (const key of RETIRED) redis.store.set(key, 'old value');
     await boot();

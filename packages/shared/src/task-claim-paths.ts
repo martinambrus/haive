@@ -11,6 +11,9 @@ export const DEFAULT_CLAIM_HOTSPOTS = [
   'Gemfile.lock',
 ] as const;
 
+// A component id is a lookup key. Only the resolved name crosses users.
+export const CLAIM_COMPONENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Written on both tasks when a file becomes changed by both of them. */
 export const CLAIM_NEW_OVERLAP_EVENT = 'task.claim_new_overlap';
 
@@ -71,6 +74,7 @@ export function claimOverlap(
 
 /** Type-only protocol exports keep this browser-safe claims entry point free of server runtime. */
 export type {
+  TaskClaimEventView,
   TaskClaimDependencyState,
   TaskClaimUnitKind,
   TaskClaimReleaseOutcome,
