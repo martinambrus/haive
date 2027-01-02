@@ -7,7 +7,8 @@ const m = vi.hoisted(() => ({
   ensureAppServing: vi.fn(),
   resolveTaskDirectAccess: vi.fn(),
   desktop: vi.fn(),
-  navigate: vi.fn(),
+  ddevExec: vi.fn(),
+  appExec: vi.fn(),
   gitWorkspaceStatus: vi.fn(),
   gitRun: vi.fn(),
   detectOrigin: vi.fn(),
@@ -41,13 +42,13 @@ vi.mock('../../../sandbox/_browser-access.js', () => ({
 vi.mock('../../../sandbox/app-runner.js', async (original) => ({
   ...(await original<typeof import('../../../sandbox/app-runner.js')>()),
   startBrowserDesktop: m.desktop,
-  appRunnerExec: m.navigate,
+  appRunnerExec: m.appExec,
 }));
 vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
   ddevMailpitUrls: async () => ({ http: 'http://mail.local' }),
   startBrowserDesktop: m.desktop,
-  runnerExec: m.navigate,
+  runnerExec: m.ddevExec,
 }));
 
 vi.mock('../../../repo/git-preview.js', async (original) => ({
@@ -83,29 +84,71 @@ describe('run-app ready gate runtime bring-up', () => {
     m.loadPreviousStepOutput.mockReset().mockResolvedValue(null);
     m.ensureAppServing.mockReset();
     m.desktop.mockReset().mockResolvedValue(undefined);
-    m.navigate.mockReset();
+    m.ddevExec.mockReset();
+    m.appExec.mockReset();
     m.gitWorkspaceStatus.mockReset().mockResolvedValue('absent');
     m.gitRun.mockReset();
     m.detectOrigin.mockReset().mockResolvedValue(false);
     warn.mockClear();
   });
 
-  it.each(['ddev', 'app-runner'])(
-    'opens %s once and preserves the browser page when review reopens',
-    async (mode) => {
-      const url = 'http://app.local';
-      m.ensureAppServing.mockResolvedValue({ mode, url, handle: {} });
-      await detect();
-      expect(m.navigate).toHaveBeenCalledWith({}, expect.stringContaining(url), expect.anything());
+  describe.each([
+    { mode: 'ddev', exec: m.ddevExec },
+    { mode: 'app-runner', exec: m.appExec },
+  ])('$mode review reopen', ({ mode, exec }) => {
+    const url = 'http://app.local';
+    const handle = { container: mode };
+    const reopen = { ...ctx, appSessionReopen: true, previousBrowserAvailable: true };
+    const probe = "exec pgrep -f 'chromium.*remote-debugging-port'";
 
-      const reopen = { ...ctx, appSessionReopen: true };
-      const refreshed = await runAppReadyStep.detect!(reopen);
-      expect(refreshed.liveBrowser).toMatchObject({ available: true, appUrl: url });
-      expect(m.ensureAppServing).toHaveBeenCalledTimes(2);
-      expect(m.desktop).toHaveBeenCalledOnce();
-      expect(m.navigate).toHaveBeenCalledOnce();
-    },
-  );
+    beforeEach(() => {
+      m.ensureAppServing.mockResolvedValue({ mode, url, handle });
+    });
+
+    it.each([true, undefined])(
+      'preserves a live Chromium page (previous availability %s)',
+      async (previousBrowserAvailable) => {
+        await detect();
+        expect(exec).toHaveBeenCalledWith(handle, expect.stringContaining(url), expect.anything());
+        exec.mockResolvedValueOnce({ exitCode: 0, output: '123' });
+
+        const session = { ...reopen, previousBrowserAvailable };
+        const refreshed = await runAppReadyStep.detect!(session);
+        expect(refreshed.liveBrowser).toMatchObject({ available: true, appUrl: url });
+        expect(m.ensureAppServing).toHaveBeenCalledTimes(2);
+        expect(m.desktop).toHaveBeenCalledOnce();
+        expect(exec).toHaveBeenCalledTimes(2);
+        expect(exec).toHaveBeenLastCalledWith(handle, probe, expect.anything());
+      },
+    );
+
+    it.each(['Chromium is missing', 'the probe throws'])(
+      'opens the app once when %s',
+      async (failure) => {
+        if (failure === 'Chromium is missing')
+          exec.mockResolvedValueOnce({ exitCode: 1, output: '' });
+        else exec.mockRejectedValueOnce(new Error('probe failed'));
+
+        const refreshed = await runAppReadyStep.detect!(reopen);
+        expect(refreshed.liveBrowser).toMatchObject({ available: true, appUrl: url });
+        expect(m.desktop).toHaveBeenCalledExactlyOnceWith(handle);
+        expect(exec).toHaveBeenCalledTimes(2);
+        expect(exec).toHaveBeenNthCalledWith(1, handle, probe, expect.anything());
+        expect(exec).toHaveBeenNthCalledWith(
+          2,
+          handle,
+          expect.stringContaining(url),
+          expect.anything(),
+        );
+        expect(exec.mock.invocationCallOrder[0]).toBeLessThan(
+          m.desktop.mock.invocationCallOrder[0]!,
+        );
+        expect(exec.mock.invocationCallOrder[1]).toBeGreaterThan(
+          m.desktop.mock.invocationCallOrder[0]!,
+        );
+      },
+    );
+  });
 
   it.each(['ddev', 'app-runner'])(
     'withholds the live browser after %s desktop startup fails',
@@ -121,7 +164,8 @@ describe('run-app ready gate runtime bring-up', () => {
       expect(runAppReadyStep.form!(ctx, detected)!.description).toContain(
         'browser could not start',
       );
-      expect(m.navigate).not.toHaveBeenCalled();
+      expect(m.ddevExec).not.toHaveBeenCalled();
+      expect(m.appExec).not.toHaveBeenCalled();
     },
   );
 
@@ -140,15 +184,17 @@ describe('run-app ready gate runtime bring-up', () => {
       const failed = await runAppReadyStep.detect!(reopen);
       expect(failed.liveBrowser?.available).toBe(false);
       expect(runAppReadyStep.form!(ctx, failed)!.description).toContain('browser could not start');
-      expect(m.navigate).not.toHaveBeenCalled();
+      expect(m.ddevExec).not.toHaveBeenCalled();
+      expect(m.appExec).not.toHaveBeenCalled();
       const recovered = await runAppReadyStep.detect!(reopen);
       expect(recovered.liveBrowser?.available).toBe(true);
       expect(runAppReadyStep.form!(ctx, recovered)!.description).not.toContain(
         'browser could not start',
       );
       expect(m.desktop).toHaveBeenCalledTimes(3);
-      expect(m.navigate).toHaveBeenCalledOnce();
-      expect(m.navigate).toHaveBeenCalledWith(
+      const exec = mode === 'ddev' ? m.ddevExec : m.appExec;
+      expect(exec).toHaveBeenCalledOnce();
+      expect(exec).toHaveBeenCalledWith(
         {},
         expect.stringContaining('http://app.local'),
         expect.anything(),
@@ -175,13 +221,13 @@ describe('run-app ready gate runtime bring-up', () => {
       url: 'http://app.local',
       handle: {},
     });
-    m.navigate.mockRejectedValueOnce(new ConfigUnavailableError('get'));
+    m.appExec.mockRejectedValueOnce(new ConfigUnavailableError('get'));
     await expect(detect()).resolves.toMatchObject({
       mode: 'app-runner',
       runtimeFailed: false,
       liveBrowser: { available: true },
     });
-    expect(m.navigate).toHaveBeenCalledOnce();
+    expect(m.appExec).toHaveBeenCalledOnce();
   });
 
   it('lets a cancel from the app ensure out as that same cancel, whatever its message', async () => {
@@ -338,7 +384,8 @@ describe('run-app ready gate app address', () => {
   beforeEach(() => {
     m.resolveTaskDirectAccess.mockReset().mockResolvedValue(true);
     m.desktop.mockReset().mockResolvedValue(undefined);
-    m.navigate.mockClear();
+    m.ddevExec.mockClear();
+    m.appExec.mockClear();
     m.loadPreviousStepOutput
       .mockReset()
       .mockImplementation(async (_db, _taskId, stepId) =>
@@ -398,7 +445,8 @@ describe('run-app ready gate app address', () => {
       });
       expect(m.resolveTaskDirectAccess).toHaveBeenCalledWith('task-1');
       expect(m.desktop).toHaveBeenCalledOnce();
-      expect(m.navigate).toHaveBeenCalledWith({}, expect.stringContaining(url), expect.anything());
+      const exec = mode === 'ddev' ? m.ddevExec : m.appExec;
+      expect(exec).toHaveBeenCalledWith({}, expect.stringContaining(url), expect.anything());
     },
   );
 
@@ -422,7 +470,11 @@ describe('run-app ready gate app address', () => {
           mailpitUrl: mode === 'ddev' ? 'http://mail.local' : null,
         },
       });
+      const reopen = { ...ctx, appSessionReopen: true, previousBrowserAvailable: true };
+      await runAppReadyStep.detect!(reopen);
       expect(m.desktop).not.toHaveBeenCalled();
+      expect(m.ddevExec).not.toHaveBeenCalled();
+      expect(m.appExec).not.toHaveBeenCalled();
       const form = runAppReadyStep.form!(ctx, detected)!;
       expect(form.description).toContain('The app is running.');
       expect(form.description).not.toContain('://');

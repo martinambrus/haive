@@ -16,7 +16,7 @@ import {
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
 } from '../../../sandbox/runtime-wait.js';
-import { ensureAppServing } from '../workflow/_app-runtime.js';
+import { ensureAppServing, type ServingRuntime } from '../workflow/_app-runtime.js';
 import {
   DdevRestoreRefused,
   ddevMailpitUrls,
@@ -113,6 +113,24 @@ export interface RunAppReadyDetect {
   baseBranch?: string | null;
 }
 
+async function chromiumRunning(runtime: ServingRuntime): Promise<boolean> {
+  if (runtime.mode !== 'ddev' && runtime.mode !== 'app-runner') return false;
+  // Replace the runner shell so its own command line cannot match the probe.
+  const command = "exec pgrep -f 'chromium.*remote-debugging-port'";
+  const options = { timeoutMs: 5_000 };
+  try {
+    const result =
+      runtime.mode === 'ddev'
+        ? await runnerExec(runtime.handle, command, options)
+        : await appRunnerExec(runtime.handle, command, options);
+    return result.exitCode === 0;
+  } catch (err) {
+    if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
+      throw err;
+    return false;
+  }
+}
+
 function reopenChangedPreview(): never {
   throw new ReopenStepFormError(
     'The edits changed since the commit preview. Review the refreshed preview before finishing.',
@@ -171,6 +189,8 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // from the system one, so https would risk an interstitial instead of the mailbox.
       if (runtime.mode === 'ddev')
         mailpitUrl = (await ddevMailpitUrls(runtime.handle))?.http ?? null;
+      // VNC can still answer after the user closes Chromium between reviews.
+      if (!directAccess && desktopReady) desktopReady = await chromiumRunning(runtime);
       // Navigate the in-runner headed browser to the app so the VNC view opens ON
       // the running app instead of a blank browser (mirrors 08a/gate-2). VNC mode
       // only — own-browser mode skips the desktop entirely. Best-effort: a
