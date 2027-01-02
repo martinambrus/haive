@@ -160,6 +160,7 @@ function mkCtx(
     transaction: async (run: (tx: unknown) => Promise<unknown>) => run(db),
     execute: async () => [{ ok: true }],
     query: {
+      taskSteps: { findFirst: async () => ({ mergeResolveState: null }) },
       tasks: {
         findFirst: async () => ({ repositoryId }),
         findMany: async () => otherCheckoutTasks,

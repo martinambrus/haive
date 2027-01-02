@@ -10,7 +10,7 @@ import { readCheckoutBranch } from '../../../repo/checkout-head.js';
 import { buildMergeFixPrompt, mergeClarificationDescription } from '../../git-merge.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { deepenTypedBase, fastForwardBase, fetchOrigin } from '../../base-sync.js';
-import { releaseMergeDir } from '../../merge-dir-claim.js';
+import { releaseBaseMerge } from '../../base-sync-merge.js';
 import { resyncHaiveProjections } from '../../../project-state/set-aside.js';
 
 // Pre-branch base sync. Runs after the canary, before triage and the env prelude (the
@@ -70,6 +70,14 @@ function effectiveBase(values: FormValues, detected: string): string {
   if (values.base != null && typeof values.base !== 'string')
     throw new Error('The base branch must be a string.');
   return values.base?.trim() || detected;
+}
+
+function selectedMerge(values: FormValues, detected: { baseBranch?: string | null }) {
+  return (
+    values.syncAction === 'merge' &&
+    !!detected.baseBranch &&
+    effectiveBase(values, detected.baseBranch) === detected.baseBranch
+  );
 }
 
 async function compareBase(repoPath: string, base: string) {
@@ -346,10 +354,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
   // base==parent → same-branch merge at ctx.repoPath. No push (pushBase is unset).
   mergeResolve: {
     requiredCapabilities: ['tool_use', 'file_write'],
-    selectedMerge: (values, detected) =>
-      values.syncAction === 'merge' &&
-      !!detected.baseBranch &&
-      effectiveBase(values, detected.baseBranch) === detected.baseBranch,
+    selectedMerge,
     buildFixPrompt: ({ featureBranch, guidance, incomingSha }) =>
       buildMergeFixPrompt(featureBranch, undefined, guidance, true, incomingSha),
     buildClarificationForm: ({ baseBranch, featureBranch, uncertainty, incomingSha }) => ({
@@ -394,66 +399,77 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
       throw new Error(`${JSON.stringify(base)} is not a branch name git accepts`);
     }
 
-    // A claim this step left when its release failed would hold every other task out of the checkout.
     const repositoryId = await taskRepositoryId(ctx);
-    if (repositoryId) {
-      await releaseMergeDir(ctx.db, { mergeDir: ctx.repoPath, stepId: ctx.taskStepId });
-    }
-
-    if (!d.hasOrigin) {
-      return { synced: false, base, strategy: 'skipped', behindBy: 0, reason: 'no origin remote' };
-    }
-    if (base !== d.baseBranch) return syncTypedBase(ctx, base, d.baseBranch, repositoryId);
-    if (!d.fetchOk) {
-      return {
-        synced: false,
-        base,
-        strategy: 'skipped',
-        behindBy: 0,
-        reason: `fetch failed: ${d.fetchError ?? 'unknown'}`,
-      };
-    }
-
-    if (d.compareError) {
-      return {
-        synced: false,
-        base,
-        strategy: 'skipped',
-        behindBy: 0,
-        reason: `could not compare ${base} with origin/${base}: ${d.compareError}`,
-      };
-    }
-
-    // Divergence was analyzed for the default base (d.baseBranch). When the user kept
-    // it, the merge phase already merged origin in (syncAction=merge) or they skipped.
-    if (d.diverged) {
-      if (values.syncAction === 'merge' && repositoryId) {
-        await resyncHaiveProjections(ctx.db, repositoryId, ctx.repoPath);
-      }
-      return values.syncAction === 'merge'
-        ? { synced: true, base, strategy: 'merge', behindBy: d.behindBy, reason: null }
-        : {
-            synced: false,
-            base,
-            strategy: 'skipped',
-            behindBy: d.behindBy,
-            reason: 'diverged; user chose to keep the local branch',
-          };
-    }
-
-    if (d.behindBy === 0) {
-      if (base === d.currentBranch && repositoryId) {
-        await resyncHaiveProjections(ctx.db, repositoryId, ctx.repoPath);
-      }
-      return { synced: true, base, strategy: 'noop', behindBy: 0, reason: null };
-    }
-
-    return fastForward(
-      ctx,
-      base,
-      repositoryId,
-      base === d.currentBranch ? 'checkout' : 'ref',
-      d.behindBy,
-    );
+    const aborted = repositoryId
+      ? await releaseBaseMerge(ctx, repositoryId, selectedMerge(values, d))
+      : null;
+    const result = await syncChosenBase(ctx, d, values, base, repositoryId);
+    if (aborted) result.reason = result.reason ? `${aborted} ${result.reason}` : aborted;
+    return result;
   },
 });
+
+async function syncChosenBase(
+  ctx: StepContext,
+  d: SyncBaseDetect,
+  values: FormValues,
+  base: string,
+  repositoryId: string | null,
+): Promise<SyncBaseApply> {
+  if (!d.hasOrigin) {
+    return { synced: false, base, strategy: 'skipped', behindBy: 0, reason: 'no origin remote' };
+  }
+  if (d.baseBranch && base !== d.baseBranch)
+    return syncTypedBase(ctx, base, d.baseBranch, repositoryId);
+  if (!d.fetchOk) {
+    return {
+      synced: false,
+      base,
+      strategy: 'skipped',
+      behindBy: 0,
+      reason: `fetch failed: ${d.fetchError ?? 'unknown'}`,
+    };
+  }
+
+  if (d.compareError) {
+    return {
+      synced: false,
+      base,
+      strategy: 'skipped',
+      behindBy: 0,
+      reason: `could not compare ${base} with origin/${base}: ${d.compareError}`,
+    };
+  }
+
+  // Divergence was analyzed for the default base (d.baseBranch). When the user kept
+  // it, the merge phase already merged origin in (syncAction=merge) or they skipped.
+  if (d.diverged) {
+    if (values.syncAction === 'merge' && repositoryId) {
+      await resyncHaiveProjections(ctx.db, repositoryId, ctx.repoPath);
+    }
+    return values.syncAction === 'merge'
+      ? { synced: true, base, strategy: 'merge', behindBy: d.behindBy, reason: null }
+      : {
+          synced: false,
+          base,
+          strategy: 'skipped',
+          behindBy: d.behindBy,
+          reason: 'diverged; user chose to keep the local branch',
+        };
+  }
+
+  if (d.behindBy === 0) {
+    if (base === d.currentBranch && repositoryId) {
+      await resyncHaiveProjections(ctx.db, repositoryId, ctx.repoPath);
+    }
+    return { synced: true, base, strategy: 'noop', behindBy: 0, reason: null };
+  }
+
+  return fastForward(
+    ctx,
+    base,
+    repositoryId,
+    base === d.currentBranch ? 'checkout' : 'ref',
+    d.behindBy,
+  );
+}

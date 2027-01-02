@@ -1,0 +1,160 @@
+import path from 'node:path';
+import { writeFileNoFollow } from '@haive/shared/fs-safe';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { gitRun } from '../src/repo/git-exec.js';
+import { captureFixBaseline } from '../src/step-engine/git-merge.js';
+import { syncBaseStep } from '../src/step-engine/steps/workflow/00a-sync-base.js';
+import { claimFake } from './merge-dir-claim-fake.js';
+import { failGit } from './support/fake-git.js';
+import { gitTemplate } from './support/git-template.js';
+import { gateContext, identity } from './support/nested-repo.js';
+
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<typeof import('@haive/database')>()),
+  lockRepositoryTasksKey: async () => {},
+}));
+vi.mock('../src/step-engine/merge-dir-claim.js', async () =>
+  (await import('./merge-dir-claim-fake.js')).mergeDirClaimOverrides(),
+);
+vi.mock('../src/project-state/set-aside.js', () => ({ resyncHaiveProjections: async () => true }));
+vi.mock('../src/repo/git-push.js', async (original) => ({
+  ...(await original<typeof import('../src/repo/git-push.js')>()),
+  detectOrigin: async () => true,
+  originGitRun: (cwd: string, args: string[]) =>
+    gitRun(cwd, args, identity, { allowFileTransport: true }),
+}));
+
+beforeEach(() => claimFake.reset());
+
+async function git(dir: string, ...args: string[]) {
+  const result = await gitRun(dir, ['-c', 'gc.auto=0', ...args], identity, {
+    allowFileTransport: true,
+  });
+  if (result.code !== 0) throw new Error(`Fixture git failed with exit ${result.code}`);
+  return result.stdout.trim();
+}
+
+const conflict = gitTemplate(async (root) => {
+  await git(root, 'init', '-b', 'main', 'local');
+  const local = path.join(root, 'local');
+  await git(local, 'commit', '--allow-empty', '-m', 'base');
+  await writeFileNoFollow(local, 'file', 'incoming\n');
+  await git(local, 'add', 'file');
+  await git(local, 'commit', '-m', 'incoming');
+  const incomingSha = await git(local, 'rev-parse', 'HEAD');
+  await git(local, 'branch', 'release');
+  await git(root, 'clone', '--bare', 'local', 'origin.git');
+  await git(local, 'reset', '--hard', 'HEAD^');
+  await git(local, 'branch', '-f', 'release');
+  await writeFileNoFollow(local, 'file', 'local\n');
+  await git(local, 'add', 'file');
+  await git(local, 'commit', '-m', 'local');
+  await git(local, 'update-ref', 'refs/remotes/origin/main', incomingSha);
+  expect((await gitRun(local, ['merge', 'origin/main'], identity)).code).toBe(1);
+  expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(incomingSha);
+  return { incomingSha, baseShaBefore: await git(local, 'rev-parse', 'HEAD') };
+});
+
+async function retry() {
+  const { dir, data } = await conflict.copy();
+  const local = path.join(dir, 'local');
+  await git(local, 'remote', 'add', 'origin', path.join(dir, 'origin.git'));
+  const ctx = gateContext(local);
+  const saved = {
+    ...data,
+    mode: 'same-branch',
+    phase: 'awaiting-guidance',
+    mergeDir: local,
+    baseBranch: 'main',
+    featureBranch: 'origin/main',
+    fixInvocationId: null,
+  };
+  const row = { mergeResolveState: saved };
+  const events = vi.fn();
+  claimFake.claims.set(local, { taskId: ctx.taskId, stepId: ctx.taskStepId, title: '' });
+  Object.assign(ctx.db.query, {
+    tasks: { findFirst: async () => ({ repositoryId: 'repo' }), findMany: async () => [] },
+    repositories: { findFirst: async () => ({ secretMaskAllow: [], secretMaskDenyExtend: [] }) },
+    taskSteps: { findFirst: async () => row },
+    mergeDirClaims: { findFirst: async () => ({ taskStepId: ctx.taskStepId }) },
+  });
+  Object.assign(ctx.db, {
+    insert: () => ({ values: events }),
+    update: () => ({
+      set: (patch: object) => ({
+        where: () => ({ returning: async () => [Object.assign(row, patch)] }),
+      }),
+    }),
+  });
+  const detected = await syncBaseStep.detect!(ctx);
+  expect(detected.diverged).toBe(true);
+  const apply = (base: string, syncAction: string) =>
+    syncBaseStep.apply(ctx, {
+      detected,
+      formValues: { base, syncAction },
+      iteration: 0,
+      previousIterations: [],
+    });
+  return { local, apply, row, saved, events };
+}
+
+it.each([
+  ['release', 'merge', 'ff'],
+  ['main', 'skip', 'skipped'],
+])('aborts the open detected merge on Retry with %s and %s', async (base, action, strategy) => {
+  const { local, apply, row, saved, events } = await retry();
+  if (action === 'merge') {
+    const fixBaseline = await captureFixBaseline(local, async () => null);
+    expect(fixBaseline).toHaveProperty('mergeHead', saved.incomingSha);
+    Object.assign(saved, { phase: 'resolving', fixInvocationId: 'fixer', fixBaseline });
+    await writeFileNoFollow(local, 'extra', 'outside the conflict');
+  }
+  // Another fetch can move the tracking ref while the old conflict stays open.
+  await git(local, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const result = await apply(base, action);
+  expect((await gitRun(local, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code).toBe(1);
+  expect(await git(local, 'rev-parse', 'main')).toBe(saved.baseShaBefore);
+  expect(await git(local, 'status', '--porcelain')).toBe('');
+  expect(result.strategy).toBe(strategy);
+  expect(result.reason).toMatch(/merge of origin\/main into main was aborted/i);
+  if (action === 'skip') expect(result.reason).toContain('keep the local branch');
+  else {
+    expect(await git(local, 'rev-parse', 'release')).toBe(saved.incomingSha);
+    expect(events).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'merge.fixer_leftovers',
+        payload: expect.objectContaining({ movedCount: 1 }),
+      }),
+    );
+  }
+  expect(row.mergeResolveState).toBeNull();
+  expect(claimFake.released).toEqual([{ mergeDir: local, inSection: true }]);
+  expect(claimFake.claims.has(local)).toBe(false);
+});
+
+it('keeps the claim and the saved merge when Git refuses the abort on Retry', async () => {
+  const { local, apply, row, saved, events } = await retry();
+  const shim = await failGit(['merge', '--abort']);
+  try {
+    await expect(apply('release', 'merge')).rejects.toThrow(
+      /origin\/main into main.*repository terminal/i,
+    );
+    expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(saved.incomingSha);
+    expect(claimFake.claims.get(local)?.stepId).toBe('step1');
+    expect(row.mergeResolveState).toEqual(saved);
+    expect(events).toHaveBeenCalledWith(
+      expect.objectContaining({ eventType: 'merge.abort_failed' }),
+    );
+  } finally {
+    await shim.restore();
+  }
+});
+
+it('refuses to abort a different merge on Retry', async () => {
+  const { local, apply, saved } = await retry();
+  const open = saved.incomingSha;
+  saved.incomingSha = saved.baseShaBefore;
+  await expect(apply('main', 'skip')).rejects.toThrow(/repository terminal/i);
+  expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(open);
+  expect(claimFake.claims.get(local)?.stepId).toBe('step1');
+});

@@ -84,6 +84,8 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   directory is absent. A failed `git worktree add` halts the step the same way: the claim is released only when the
   base directory is absent and the repository confirms the feature has not landed. A crashed worker's claim stays held until boot re-drives the step.
   A Retry takes the claim again at every phase but `done`.
+  When a Retry of 00a chooses Skip or another base, apply checks the claimed checkout against the
+  saved merge, aborts its own open conflict before releasing the claim and keeps the claim on failure.
   Every host-side write to the dir in `merge-resolver.ts` runs in `withMergeDirSection` except the
   network-bound ones (the pre-push fetch and the push, below) and the re-sync of Haive's own files
   that precedes the push: one transaction that holds the lock, reads the claim FOR UPDATE and requires

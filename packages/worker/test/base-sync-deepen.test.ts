@@ -64,6 +64,7 @@ async function shallowSync(bound: boolean) {
     logger: { warn },
     db: {
       query: {
+        taskSteps: { findFirst: async () => ({ mergeResolveState: null }) },
         tasks: { findFirst: async () => ({ repositoryId: 'repo' }), findMany: async () => [] },
         repositories: { findFirst: async () => repo },
       },
