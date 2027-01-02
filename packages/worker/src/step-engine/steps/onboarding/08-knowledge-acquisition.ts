@@ -2262,8 +2262,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const bodyFailures = [...entryBodies.failures, ...updateBodies.failures];
     if (bodyFailures.length > 0) {
       ctx.logger.warn(
-        { count: bodyFailures.length, taskStepId: ctx.taskStepId },
-        'kb: entries with missing or unreadable bodies were dropped',
+        {
+          count: bodyFailures.length,
+          codes: [...new Set(bodyFailures.map((failure) => failure.code))],
+          taskStepId: ctx.taskStepId,
+        },
+        'kb: dropped entries with a missing or unreadable body',
       );
     }
     const llmAvailable = entries.length > 0 || placements.length > 0 || updates.length > 0;

@@ -256,6 +256,31 @@ describe('08 global entries and descriptions', () => {
     });
   });
 
+  it('logs staged body failure codes without the declared path or error text', async () => {
+    const context = ctx();
+    const warn = vi.spyOn(context.logger, 'warn');
+    const read = fsSafe.lstatNoFollow;
+    vi.spyOn(fsSafe, 'lstatNoFollow').mockImplementation(async (anchor, rel, opts) => {
+      if (rel.endsWith('private.md')) throw failure;
+      return read(anchor, rel, opts);
+    });
+    await apply(
+      {
+        entries: ['missing.md', 'private.md'].map((file) =>
+          entry({ sections: undefined, bodyPath: '.haive/kb-draft/' + file }),
+        ),
+      },
+      {},
+      context,
+    );
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskStepId: 'ts1', count: 2, codes: ['KB_BODY_MISSING', 'EIO'] }),
+      expect.stringMatching(/body/i),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private|missing\.md/);
+  });
+
   it.each(['scan failure', 'deduplicated promotion'])(
     'protects a kept re-route from a later placement after a %s',
     async (reason) => {

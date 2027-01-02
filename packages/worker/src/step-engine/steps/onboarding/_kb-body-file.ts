@@ -1,3 +1,4 @@
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import {
   chownNoFollow,
   ensureDirNoFollow,
@@ -52,7 +53,14 @@ export function parseSectionsFromMarkdown(markdown: string): KbSection[] {
   return sections;
 }
 
-export class KbBodyPathError extends Error {}
+export class KbBodyPathError extends Error {
+  constructor(
+    message: string,
+    readonly code = 'KB_BODY_REFUSED',
+  ) {
+    super(message);
+  }
+}
 
 /** Resolve a declared body path to an absolute path inside the workspace.
  *
@@ -116,7 +124,8 @@ async function resolveStagedRel(
     if (!isPathContainmentError(err)) throw err;
     throw new KbBodyPathError(`bodyPath resolves outside ${KB_DRAFT_DIR}: ${declared}`);
   }
-  if (info === null) throw new KbBodyPathError(`bodyPath declared but not written: ${declared}`);
+  if (info === null)
+    throw new KbBodyPathError(`bodyPath declared but not written: ${declared}`, 'KB_BODY_MISSING');
   // A link at the LEAF is reported as `symlink` rather than refused by the walk, so it lands here —
   // and it is the containment case, not a "wrong file type" one, so it keeps that message.
   if (info.kind === 'symlink') {
@@ -139,6 +148,7 @@ async function resolveStagedRel(
   if (notBefore && st.mtimeMs < notBefore.getTime() - STALE_BODY_GRACE_MS) {
     throw new KbBodyPathError(
       `bodyPath predates this run — left by an earlier attempt: ${declared}`,
+      'KB_BODY_STALE',
     );
   }
   return rel;
@@ -156,13 +166,16 @@ export async function readKbBodyFile(
   notBefore?: Date,
 ): Promise<KbSection[]> {
   const rel = await resolveStagedRel(repoPath, declared, notBefore);
-  const text = await readTextNoFollow(repoPath, rel);
+  const text = await readTextNoFollow(repoPath, rel, { strict: true });
   if (text === null) {
-    throw new KbBodyPathError(`bodyPath declared but not written: ${declared}`);
+    throw new KbBodyPathError(`bodyPath declared but not written: ${declared}`, 'KB_BODY_MISSING');
   }
   const sections = parseSectionsFromMarkdown(text);
   if (sections.length === 0) {
-    throw new KbBodyPathError(`bodyPath has no \`## \` sections: ${declared}`);
+    throw new KbBodyPathError(
+      `bodyPath has no \`## \` sections: ${declared}`,
+      'KB_BODY_NO_SECTIONS',
+    );
   }
   return sections;
 }
@@ -197,6 +210,13 @@ export interface WithOptionalBodyPath {
   bodyPath?: string;
 }
 
+interface BodyFailure<T> {
+  item: T;
+  reason: string;
+  /** Only the code may go into logs. The reason can contain a model-supplied path. */
+  code: string | number;
+}
+
 /** Fill `sections` from `bodyPath` where the payload staged them in a file.
  *
  *  Inline sections still win, so a model that ignores the new contract — or a
@@ -213,16 +233,16 @@ export async function resolveBodies<T extends WithOptionalBodyPath>(
   repoPath: string,
   items: readonly T[],
   notBefore?: Date,
-): Promise<{ resolved: T[]; failures: { item: T; reason: string }[] }> {
+): Promise<{ resolved: T[]; failures: BodyFailure<T>[] }> {
   const resolved: T[] = [];
-  const failures: { item: T; reason: string }[] = [];
+  const failures: BodyFailure<T>[] = [];
   for (const item of items) {
     if (Array.isArray(item.sections) && item.sections.length > 0) {
       resolved.push(item);
       continue;
     }
     if (typeof item.bodyPath !== 'string' || item.bodyPath.length === 0) {
-      failures.push({ item, reason: 'no sections and no bodyPath' });
+      failures.push({ item, reason: 'no sections and no bodyPath', code: 'KB_BODY_OMITTED' });
       continue;
     }
     try {
@@ -231,7 +251,8 @@ export async function resolveBodies<T extends WithOptionalBodyPath>(
         sections: await readKbBodyFile(repoPath, item.bodyPath, notBefore),
       });
     } catch (err) {
-      failures.push({ item, reason: err instanceof Error ? err.message : String(err) });
+      const { name, code } = safeErrorDetails(err);
+      failures.push({ item, reason: safeErrorMessage(err), code: code ?? name });
     }
   }
   return { resolved, failures };
