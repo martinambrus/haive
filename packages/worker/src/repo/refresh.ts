@@ -748,11 +748,7 @@ async function rebuild(
         // Its journal belongs to the current tree, never to the replacement or a later retry.
         await recoverProjectStateWrite(db, payload.repositoryId, dest);
       } catch (err) {
-        if (
-          payload.recoverCheckout ||
-          !(err instanceof GitOperationUnreadableError) ||
-          typeof pending.recoverId !== 'string'
-        )
+        if (!(err instanceof GitOperationUnreadableError) || typeof pending.recoverId !== 'string')
           throw err;
         // A failed rebuild can leave this journal replayable after an in-place Git repair.
         // Keep it attached until the rename transaction takes both locks again.

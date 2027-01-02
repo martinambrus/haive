@@ -118,6 +118,7 @@ that an ordinary rebuild may detach a write and keep its files when Git state is
 or a marked intent's recorded stage is absent from the checkout. If unreadable Git state prevented
 recovery, the move transaction requires the same intent ID and clears the intent just before the
 rename. A failed rename rolls back that change so recovery can resume after an in-place Git repair.
+Explicit rebuilds use the same unreadable-Git exception, intent-ID recheck and rename rollback.
 Otherwise the move transaction re-checks that no intent appeared. The private
 replacement drops the legacy mirrors and is restored through the ordinary writers without a Git commit:
 the state record is written from the database with its base and watermark, and the plan is
