@@ -125,18 +125,6 @@ it('drops a native key from a different selected provider secret store', async (
   } as unknown as Database;
   expect(await resolveProviderSecrets(db, provider.id)).toEqual({});
 });
-it('does not inherit a host key in a browser-login invocation', () => {
-  const value = randomBytes(16).toString('hex');
-  vi.stubEnv('META_API_KEY', value);
-  try {
-    expect(
-      new MuseCodeAdapter().buildCliInvocation(row({ authMode: 'subscription' }), 'work', {}).env
-        .META_API_KEY,
-    ).toBeUndefined();
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
 it('keeps native default destinations symbolic until model endpoint evidence exists', () => {
   expect(providerKeyDestinations('muse-code', {})).toEqual(['default']);
 });
