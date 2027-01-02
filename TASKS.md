@@ -171,6 +171,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1090 · Parked audit bundle: shared knowledge citation protection
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:16Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T640 item 10 (the symbol and basename citation checks on shared knowledge drafts turn off silently when the repository listing fails, so repository-specific identifiers can reach drafts other users retrieve).
+
 ### T1089 · Parked audit bundle: git merge diagnostics and restoration
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:02Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
@@ -4691,7 +4697,7 @@ api `routes/repos.ts` `resetOnboardingArtifacts`. All minor.
 
 ### T640 · FNF[fs-safe-absence-lows] · reads that still take a failure for absence, after #1125 (+10)
 
-status: parked (items 1-2 resolved 2026-11-15 in #1196; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1125 reviews 2026-11-13 · priority: P3 · item 3 taken in T1089 (parked audit)
+status: parked (items 1-2 resolved 2026-11-15 in #1196; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1125 reviews 2026-11-13 · priority: P3 · item 3 taken in T1089 (parked audit) · item 10 taken in T1090 (parked audit)
 PRE-EXISTING unless marked. Worker unless named.
 
 1. Consequential: `queues/cli-exec/ddev-generated-mask.ts` ~:120 skips the `#ddev-generated` protections when a read fails.
