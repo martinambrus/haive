@@ -263,7 +263,7 @@ async function readReadmeExcerpt(repoPath: string): Promise<string | null> {
 }
 
 const INDEX_HEADING_LIMIT = 5;
-const INDEX_ROW_LIMIT = 200;
+const INDEX_TITLE_LIMIT = 200;
 
 // A local page can hold several failed promotions. Keep a single index row
 // for the path and list distinct titles, excluding metadata and examples.
@@ -278,8 +278,23 @@ function indexTitle(text: string, headingLimit = INDEX_HEADING_LIMIT): string {
   let inComment = false;
   for (const [i, line] of lines.entries()) {
     if (fenced[i]) continue;
-    const visible = inComment ? '' : line.split('<!--', 1)[0]!;
-    for (const [marker] of line.matchAll(/<!--|-->/g)) inComment = marker === '<!--';
+    let visible = inComment ? '' : line;
+    // A code span closes on a run of the same length. Its comment markers are literal.
+    const token = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--/g;
+    while (true) {
+      if (inComment) {
+        const end = line.indexOf('-->', token.lastIndex);
+        if (end < 0) break;
+        token.lastIndex = end + 3;
+        inComment = false;
+      }
+      const match = token.exec(line);
+      if (!match) break;
+      if (match[0] === '<!--') {
+        visible = visible.slice(0, match.index);
+        inComment = true;
+      }
+    }
     const title = /^#\s+(.+)$/.exec(visible)?.[1]?.trim();
     if (title) titles.add(title);
     if (titles.size >= headingLimit) break;
@@ -1772,12 +1787,17 @@ export function routeEntries(
 export function kbIndexMarkdown(
   routed: RoutedEntry[],
   projectName: string | null,
-  rowLimit = INDEX_ROW_LIMIT,
+  titleLimit = INDEX_TITLE_LIMIT,
 ): string {
   const row = (r: RoutedEntry) => {
-    const line = kbIndexLine(r.relPath, r.entry.title);
-    if (line.length <= rowLimit) return line;
-    return line.slice(0, rowLimit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+    // Staging matches the complete path prefix, even when the path alone exceeds the limit.
+    const title = r.entry.title;
+    return kbIndexLine(
+      r.relPath,
+      title.length <= titleLimit
+        ? title
+        : title.slice(0, titleLimit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…',
+    );
   };
   const core = routed.filter((r) => r.bucket === 'core');
   const tech = routed.filter((r) => r.bucket === 'tech_pattern');

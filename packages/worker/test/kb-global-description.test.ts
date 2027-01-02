@@ -355,7 +355,7 @@ describe('08 global entries and descriptions', () => {
     expect(await readFile(path.join(kb, 'ARCHITECTURE.md'), 'utf8')).toMatch(/^# second/i);
   });
 
-  it('bounds INDEX rows and skips front matter and commented headings', async () => {
+  it('bounds INDEX headings and skips front matter and commented headings', async () => {
     const kb = path.join(repo, '.haive-data/knowledge_base');
     await mkdir(kb, { recursive: true });
     await writeFile(
@@ -375,13 +375,25 @@ describe('08 global entries and descriptions', () => {
         '# Six',
       ].join('\r\n'),
     );
-    await writeFile(path.join(kb, 'long.md'), '# ' + 'x'.repeat(200));
+    const longPath = 'a'.repeat(200) + '.md';
+    await writeFile(path.join(kb, longPath), '# ' + 'x'.repeat(201));
     await apply({});
     const rows = (await readFile(path.join(kb, 'INDEX.md'), 'utf8')).split('\n');
     expect(rows).toContain('- short.md - One · Two · Three · Four · Five');
-    const long = rows.find((row) => row.startsWith('- long.md - '));
-    expect(long).toHaveLength(200);
-    expect(long).toMatch(/…$/);
+    expect(rows).toContain(`- ${longPath} - ${'x'.repeat(199)}…`);
+  });
+
+  it('keeps INDEX headings after comment markers in inline code', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(
+      path.join(kb, 'comments.md'),
+      '# Use `<!--` here\nSee ``a ` <!--`` too.\n# Next <!-- hidden -->\n# Last',
+    );
+    await apply({});
+    expect(await readFile(path.join(kb, 'INDEX.md'), 'utf8')).toContain(
+      '- comments.md - Use `<!--` here · Next · Last',
+    );
   });
 
   it('summarises unconfirmed global drafts with their final local outcomes', async () => {
