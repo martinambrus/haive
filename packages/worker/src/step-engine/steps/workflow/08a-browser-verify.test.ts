@@ -160,6 +160,17 @@ const damagedTraces = [
 describe('parseBrowserTestOutput', () => {
   const draft = '{"passed":true}\n';
 
+  it.each([
+    ['unreadable', '{"result":"ok":::}'],
+    ['quote-broken', '{"result":"the "wide" "tall" banner"}'],
+  ])('recovers a balanced final failure with a %s trace over a passing draft', (_, row) => {
+    const final = `{"passed":false,"failures":[{"description":"save failed"}],"visual_verdict":"STYLED","trace":[${row}]}`;
+    expect(parseBrowserTestOutput(draft + final)).toMatchObject({
+      passed: false,
+      failures: [{ description: 'save failed' }],
+    });
+  });
+
   it('rejects an invalid final report after a clean draft', () => {
     expect(parseBrowserTestOutput(draft + '{"passed":false,"failures":[{}]}')).toBeNull();
     expect(parseBrowserTestOutput(draft + '{"failures":[]}')).toBeNull();
@@ -740,6 +751,17 @@ describe('08a app-health probe after a tester pass', () => {
     const last = await pass({ passed: true, trace: [later] }, [first, fixer]);
     expect(last).toMatchObject({ passed: true, testerTrace: { rows: [later], omitted: 0 } });
     expect(JSON.stringify(m.recordLedgerEntry.mock.calls)).not.toContain(action.result);
+  });
+
+  it('keeps the readable final trace after a draft', async () => {
+    const final = {
+      passed: false,
+      failures: [{ description: 'save failed' }],
+      visual_verdict: 'STYLED',
+      trace: [action],
+    };
+    const out = await pass('{"passed":true}\n' + JSON.stringify(final));
+    expect(out.testerTrace).toMatchObject({ status: 'reported', rows: [action] });
   });
 
   it.each(damagedTraces)('keeps the same pass when the trace is %s', async (_, tail) => {

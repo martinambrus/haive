@@ -323,19 +323,27 @@ const TESTER_KEYS = ['passed', 'failures'] as const;
 
 function selectTesterReport(raw: unknown) {
   const selected = selectCheckReport(raw, TESTER_KEYS);
-  if ((selected && !selected.cut) || typeof raw !== 'string' || !raw.includes('"trace"')) {
-    return selected;
-  }
+  if (typeof raw !== 'string' || !raw.includes('"trace"')) return selected;
 
   // The tester writes the optional trace last. Only retry the final object, never
   // a draft or an object nested inside an unfinished report.
   let report = '';
+  let balancedAfterDraft = false;
   for (const { start, end } of scanJsonObjects(raw, true)) {
+    balancedAfterDraft = report !== '' && end >= 0;
     report = raw.slice(start, end < 0 ? undefined : end + 1);
     if (end < 0) break;
   }
   const boundary = /,\s*"trace"\s*(?::|$)/.exec(report);
   if (!boundary || /"(?:passed|failures)"\s*:/.test(report.slice(boundary.index))) return selected;
+
+  // A draft can hide a balanced final report that needs the selector's loose
+  // fallback. Try the final report alone before discarding its trace.
+  if (selected && !selected.cut) {
+    if (!balancedAfterDraft) return selected;
+    const final = selectCheckReport(report, TESTER_KEYS);
+    if (final) return final;
+  }
 
   // Strict parsing proves the verdict and its failure list closed before the
   // damage. A loose repair here could turn a partial verdict into a pass.
