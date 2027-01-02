@@ -36,6 +36,7 @@ import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-defin
 import { code, codeLine } from '../../markdown-literal.js';
 import { RetryableParseError } from '../../step-definition.js';
 import { listFilesMatching, loadPreviousStepOutput, loadRunStartedAt } from './_helpers.js';
+import { readKbScanDirectory, readKbScanText } from './_kb-scan-reads.js';
 import { detectThirdPartyTrees, insideAnyTree } from './_third-party-trees.js';
 import {
   isDeniedFile,
@@ -1073,8 +1074,8 @@ export async function repoOwnRef(
 
 /* Repo-defined-symbol backstop: a "global" article must not lean on a function or
  * class DEFINED in this repo (e.g. a custom helper like GetPHPVariables). */
-const REPO_SYMBOL_FILE_CAP = 4000;
-const REPO_SYMBOL_CAP = 40000;
+export const REPO_SYMBOL_FILE_CAP = 4000;
+export const REPO_SYMBOL_CAP = 40000;
 /** Longest line in a file, used to spot a minified bundle without trusting its name. */
 function longestLine(text: string): number {
   let max = 0;
@@ -1231,6 +1232,7 @@ async function listRepoOwnFiles(repoPath: string): Promise<string[]> {
     // Prune as well as filter: without this the walk descends into every `.venv`, `target` and
     // `Pods` in the tree and then discards what it found.
     (name) => IGNORE_DIRS.has(name),
+    readKbScanDirectory,
   );
   const inside = insideAnyTree(await detectThirdPartyTrees(repoPath, files));
   return files.filter((rel) => !inside(rel));
@@ -1245,30 +1247,30 @@ async function listRepoOwnFiles(repoPath: string): Promise<string[]> {
  *
  *  Same listing as `collectRepoSymbols`, but bounded by the NAME cap alone: no file is read, so a
  *  file cap saved nothing, and MEASURED it still cut every file of a WordPress child theme behind
- *  a premium plugin's 1,366. Empty on any failure, which simply restores the root-only behaviour. */
-export async function collectRepoBasenames(repoPath: string): Promise<Set<string>> {
+ *  a premium plugin's 1,366. */
+export async function collectRepoBasenames(
+  repoPath: string,
+  nameCap = REPO_SYMBOL_CAP,
+): Promise<Set<string>> {
   const names = new Set<string>();
-  try {
-    // Code-unit sort (not localeCompare, which varies by locale): `readdir` order is the
-    // filesystem's — ext4 hash-orders a large directory — so where the name cap falls would
-    // otherwise depend on the host.
-    for (const rel of (await listRepoOwnFiles(repoPath)).sort()) {
-      const base = rel.split('/').pop();
-      if (base) names.add(base.toLowerCase());
-      if (names.size > REPO_SYMBOL_CAP) break;
-    }
-  } catch {
-    // best effort — the bare-filename rule then checks the repo root only, as it always did
+  // Code-unit sort (not localeCompare, which varies by locale): `readdir` order is the
+  // filesystem's — ext4 hash-orders a large directory — so where the name cap falls would
+  // otherwise depend on the host.
+  for (const rel of (await listRepoOwnFiles(repoPath)).sort()) {
+    const base = rel.split('/').pop();
+    if (base) names.add(base.toLowerCase());
+    if (names.size > nameCap) break;
   }
   return names;
 }
 
 /** Names of functions / classes / traits / interfaces DEFINED in this repo's own
- *  source (ignored dirs and third-party trees excluded). Best-effort and bounded; returns an
- *  empty set on any failure (the symbol backstop then simply never fires). */
+ *  source (ignored dirs and third-party trees excluded). The caps bound a successful
+ *  scan. A read failure must stop promotion even when some symbols were already collected. */
 export async function collectRepoSymbols(
   repoPath: string,
   language: string | null | undefined,
+  fileCap = REPO_SYMBOL_FILE_CAP,
 ): Promise<Set<string>> {
   const symbols = new Set<string>();
   const lang = (language ?? '').toLowerCase();
@@ -1279,134 +1281,130 @@ export async function collectRepoSymbols(
   // copied identifier from any of them was invisible to the symbol check. A named language is
   // unchanged and still scans only its own extensions.
   const exts = SYMBOL_SCAN_EXT[lang] ?? [...new Set(Object.values(SYMBOL_SCAN_EXT).flat())];
-  try {
-    const files = (await listRepoOwnFiles(repoPath)).filter((rel) => {
-      const low = rel.toLowerCase();
-      return exts.some((e) => low.endsWith(e));
-    });
-    // Sorted before the cap, for the host-independence reason `collectRepoBasenames` gives.
-    for (const rel of files.sort().slice(0, REPO_SYMBOL_FILE_CAP)) {
-      const text = await readTextNoFollow(repoPath, rel);
-      if (text === null) continue;
-      // A MINIFIED or generated bundle is not this project's vocabulary — it is a vendored
-      // library flattened onto one line, and parsing it yields hundreds of generic helpers.
-      // Detected by line LENGTH rather than by a `.min.js` name, which is a convention a build
-      // tool can drop. MEASURED: a minified jQuery plugin declaring `function is_string(arg)`
-      // put that name into the symbol set of a real repo.
-      if (text.length > 2000 && longestLine(text) > 1000) continue;
-      const body = text.length > 200_000 ? text.slice(0, 200_000) : text;
-      // Every keyword the SCANNED extensions can declare with. Adding `.go`/`.py`/`.rb` to the
-      // file filter collected nothing from them while this still knew only the PHP/JS set —
-      // Python declares with `def`, Go with `func` (optionally behind a receiver) and `type`.
-      // `function` precedes `func` so the longer keyword wins the alternation.
-      // The `use` lookbehind is load-bearing: PHP's `use function array_key_exists;` is an
-      // IMPORT, not a declaration, and matching it collected the language's own built-ins as
-      // repository symbols. MEASURED across the real KB corpus — 7 of 167 blocks were deleted
-      // from PHP articles for mentioning `is_numeric`, `is_string`, `in_array` and
-      // `array_key_exists`, every one of them a false citation. A denylist of built-ins would
-      // have treated the symptom; the parse was simply wrong.
-      // `fn` (Rust) and `record` (Java) are the two additions those stacks need; `class`,
-      // `interface`, `enum`, `struct`, `trait` and `type` already covered the rest of both. Order
-      // matters only in that `function` precedes `func` precedes `fn`, so the longest keyword wins
-      // the alternation. A method carrying a RETURN TYPE between the modifiers and the name
-      // (`public void processInvoice()`) is not a keyword declaration and is read by `cFuncRe`
-      // below — in Java as in C#, since it is the same shape and there is no principled reason to
-      // admit one and refuse the other. That shape was excluded for a while on the argument that
-      // types carry Java anyway; C has no types to carry it, which is what forced the question.
-      const defRe =
-        /(?<!\buse\s)\b(?:function|func|fun|fn|defmodule|defmacrop|defmacro|defp|def|class|trait|interface|struct|type|enum|module|record|object|protocol)\s+(?:\([^)]*\)\s*)?(?:self\.)?([A-Za-z_]\w{4,})/g;
-      // `enum` covers PHP 8.1 and TypeScript, `module` covers Ruby — both are unambiguous
-      // declaration keywords, so they cost nothing.
-      // `self.` is skipped because Ruby declares a class method as `def self.process_invoice`, and
-      // the name capture otherwise stops at `self` — MEASURED, every such method was missing. It is
-      // honoured only right after a keyword, so a `self.` CALL is never read as a declaration.
-      //
-      // This scan is an APPROXIMATION and is meant to stay one. The two errors are not equal:
-      // missing a symbol lets a copied identifier reach a draft a human then reviews, while
-      // inventing one deletes a block of somebody's article. So it under-collects on purpose —
-      // extend it with keywords that are unambiguous, and resist widening the SHAPES it accepts.
-      //
-      // JS/TS declare most of their helpers with no keyword at all — `const parseInvoice = () =>`
-      // and class methods `serializeInvoice() {` — so a keyword-anchored scan misses exactly the
-      // forms those repos use most, while `bodyUsesRepoSymbol` happily recognises their call
-      // syntax in an article. Two narrow patterns rather than one loose one: over-collecting here
-      // costs a FALSE citation, which deletes a block of somebody's article.
-      const assignedFnRe =
-        /\b(?:const|let|var)\s+([A-Za-z_]\w{4,})\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_]\w*\s*=>)/g;
-      // A method must sit on its OWN indented line and open a block, which a call statement
-      // (`  doThing();`) never does. Control-flow keywords reach the length floor, so they are
-      // excluded by name rather than by shape.
-      // The `(?::...)` arm is TypeScript's return annotation, which sits between `)` and `{` —
-      // `serializeInvoice(): string {`, `async load(): Promise<T> {`. Requiring the brace
-      // immediately after the parens silently skipped every typed method in a TS repo, which is
-      // most of them. Stops at `{` so an inline object return type is missed rather than
-      // over-matched: a miss costs a symbol, over-matching costs somebody's article.
-      const methodRe =
-        /^[ \t]+(?:(?:public|private|protected|static|readonly|async|get|set|\*)\s+)*([A-Za-z_]\w{4,})\s*(?:<[^<>()]*>)?\s*\([^)]*\)\s*(?::\s*[^;{]+)?\s*\{/gm;
-      // A class PROPERTY holding an arrow function — the common React/TS idiom. Anchored on the
-      // `=>`, so it declares a callable and cannot match `timeoutValue = 30` or an object
-      // literal. Deliberately NOT covered, with reasons: `#private` methods cannot be called
-      // from outside the class, so an article cannot meaningfully cite one, and an `abstract
-      // name(): T;` signature is re-declared with a body by whichever class implements it.
-      const classPropFnRe =
-        /^[ \t]+(?:(?:public|private|protected|static|readonly)\s+)*([A-Za-z_]\w{4,})\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_]\w*)\s*=>/gm;
-      // C, C++ and C# declare a callable with a RETURN TYPE and no keyword at all, so neither
-      // `defRe` (wants a keyword) nor `methodRe` (wants the name straight after the modifiers)
-      // can see `int process_invoice_batch(...)` or `public void ProcessInvoice(...)`. Those
-      // three contributed TYPES only — and C has no classes, so a C repository contributed
-      // almost nothing at all, which is not the "under-collect on purpose" this scan intends.
-      //
-      // This IS the shape the scan otherwise refuses to widen, so it is anchored hard, and every
-      // clause below is load-bearing rather than defensive:
-      //   - a type token AND a name before the parens, so `if (x) {`, `while (x) {`,
-      //     `foreach (…) {`, `using (…) {`, `lock (…) {`, `catch (…) {` and `switch (…) {` all
-      //     have only ONE and cannot match;
-      //   - no `;` inside the parens, which is what excludes `for (a; b; c) {`;
-      //   - a `{` OR an `=>` after them, so a prototype (`int foo(void);`) and a bare call are
-      //     both out while C#'s expression-bodied member (`string Fmt(int id) => …;`) is in. The
-      //     `=>` arm cannot reach a lambda: `const f = (a) => …` carries a `=`, which the prefix
-      //     class excludes, and `items.Where(x => …)` has no WHITESPACE before its name, which
-      //     the name requires;
-      //   - `?`, `[`, `]` and `.` ARE in the prefix, because a return type is not one bare word:
-      //     `InvoiceDto?`, `InvoiceDto[]`, `System.String`, `Task<InvoiceDto?>`. MEASURED, five of
-      //     six C# declarations of those shapes were invisible without them. None of the four lets
-      //     a call through, for the whitespace reason above: `handler?.Invoke(x)` and
-      //     `list.Where(…)` both put the name flush against the `.`.
-      //   - a `Name::` chain may sit directly before the name, because C++ defines a member outside
-      //     its class as `void InvoiceProcessor::processInvoice(…) {` — MEASURED, every such
-      //     definition was missing. The chain does not reopen calls: a qualified call still has no
-      //     type token and whitespace in front of it, and ends in `;` rather than `{`.
-      // `isDistinctiveSymbol` still applies, so a single generic word never lands.
-      //
-      // Indentation is ALLOWED. Anchoring at column 0 looked like the safe choice and was simply
-      // wrong: a C# member sits inside a class, so the pattern could not see the language's
-      // normal formatting at all. The brace requirement is what excludes an indented CALL —
-      // `indented_call(arg);` ends in a semicolon — so the anchor was never what made this safe.
-      const cFuncRe =
-        /^[ \t]*[A-Za-z_][\w:<>,*&?.[\]\s]*?\s+\*?(?:[A-Za-z_]\w*::)*([A-Za-z_]\w{4,})\s*\([^;{)]*\)\s*(?:const\s*)?(?:\{|=>)/gm;
-      for (let m = cFuncRe.exec(body); m; m = cFuncRe.exec(body)) {
-        if (m[1] && !NON_SYMBOL_KEYWORDS.has(m[1]) && isDistinctiveSymbol(m[1])) {
-          symbols.add(m[1]);
-        }
+  const files = (await listRepoOwnFiles(repoPath)).filter((rel) => {
+    const low = rel.toLowerCase();
+    return exts.some((e) => low.endsWith(e));
+  });
+  // Sorted before the cap, for the host-independence reason `collectRepoBasenames` gives.
+  for (const rel of files.sort().slice(0, fileCap)) {
+    const text = await readKbScanText(repoPath, rel);
+    if (text === null) continue;
+    // A MINIFIED or generated bundle is not this project's vocabulary — it is a vendored
+    // library flattened onto one line, and parsing it yields hundreds of generic helpers.
+    // Detected by line LENGTH rather than by a `.min.js` name, which is a convention a build
+    // tool can drop. MEASURED: a minified jQuery plugin declaring `function is_string(arg)`
+    // put that name into the symbol set of a real repo.
+    if (text.length > 2000 && longestLine(text) > 1000) continue;
+    const body = text.length > 200_000 ? text.slice(0, 200_000) : text;
+    // Every keyword the SCANNED extensions can declare with. Adding `.go`/`.py`/`.rb` to the
+    // file filter collected nothing from them while this still knew only the PHP/JS set —
+    // Python declares with `def`, Go with `func` (optionally behind a receiver) and `type`.
+    // `function` precedes `func` so the longer keyword wins the alternation.
+    // The `use` lookbehind is load-bearing: PHP's `use function array_key_exists;` is an
+    // IMPORT, not a declaration, and matching it collected the language's own built-ins as
+    // repository symbols. MEASURED across the real KB corpus — 7 of 167 blocks were deleted
+    // from PHP articles for mentioning `is_numeric`, `is_string`, `in_array` and
+    // `array_key_exists`, every one of them a false citation. A denylist of built-ins would
+    // have treated the symptom; the parse was simply wrong.
+    // `fn` (Rust) and `record` (Java) are the two additions those stacks need; `class`,
+    // `interface`, `enum`, `struct`, `trait` and `type` already covered the rest of both. Order
+    // matters only in that `function` precedes `func` precedes `fn`, so the longest keyword wins
+    // the alternation. A method carrying a RETURN TYPE between the modifiers and the name
+    // (`public void processInvoice()`) is not a keyword declaration and is read by `cFuncRe`
+    // below — in Java as in C#, since it is the same shape and there is no principled reason to
+    // admit one and refuse the other. That shape was excluded for a while on the argument that
+    // types carry Java anyway; C has no types to carry it, which is what forced the question.
+    const defRe =
+      /(?<!\buse\s)\b(?:function|func|fun|fn|defmodule|defmacrop|defmacro|defp|def|class|trait|interface|struct|type|enum|module|record|object|protocol)\s+(?:\([^)]*\)\s*)?(?:self\.)?([A-Za-z_]\w{4,})/g;
+    // `enum` covers PHP 8.1 and TypeScript, `module` covers Ruby — both are unambiguous
+    // declaration keywords, so they cost nothing.
+    // `self.` is skipped because Ruby declares a class method as `def self.process_invoice`, and
+    // the name capture otherwise stops at `self` — MEASURED, every such method was missing. It is
+    // honoured only right after a keyword, so a `self.` CALL is never read as a declaration.
+    //
+    // This scan is an APPROXIMATION and is meant to stay one. The two errors are not equal:
+    // missing a symbol lets a copied identifier reach a draft a human then reviews, while
+    // inventing one deletes a block of somebody's article. So it under-collects on purpose —
+    // extend it with keywords that are unambiguous, and resist widening the SHAPES it accepts.
+    //
+    // JS/TS declare most of their helpers with no keyword at all — `const parseInvoice = () =>`
+    // and class methods `serializeInvoice() {` — so a keyword-anchored scan misses exactly the
+    // forms those repos use most, while `bodyUsesRepoSymbol` happily recognises their call
+    // syntax in an article. Two narrow patterns rather than one loose one: over-collecting here
+    // costs a FALSE citation, which deletes a block of somebody's article.
+    const assignedFnRe =
+      /\b(?:const|let|var)\s+([A-Za-z_]\w{4,})\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_]\w*\s*=>)/g;
+    // A method must sit on its OWN indented line and open a block, which a call statement
+    // (`  doThing();`) never does. Control-flow keywords reach the length floor, so they are
+    // excluded by name rather than by shape.
+    // The `(?::...)` arm is TypeScript's return annotation, which sits between `)` and `{` —
+    // `serializeInvoice(): string {`, `async load(): Promise<T> {`. Requiring the brace
+    // immediately after the parens silently skipped every typed method in a TS repo, which is
+    // most of them. Stops at `{` so an inline object return type is missed rather than
+    // over-matched: a miss costs a symbol, over-matching costs somebody's article.
+    const methodRe =
+      /^[ \t]+(?:(?:public|private|protected|static|readonly|async|get|set|\*)\s+)*([A-Za-z_]\w{4,})\s*(?:<[^<>()]*>)?\s*\([^)]*\)\s*(?::\s*[^;{]+)?\s*\{/gm;
+    // A class PROPERTY holding an arrow function — the common React/TS idiom. Anchored on the
+    // `=>`, so it declares a callable and cannot match `timeoutValue = 30` or an object
+    // literal. Deliberately NOT covered, with reasons: `#private` methods cannot be called
+    // from outside the class, so an article cannot meaningfully cite one, and an `abstract
+    // name(): T;` signature is re-declared with a body by whichever class implements it.
+    const classPropFnRe =
+      /^[ \t]+(?:(?:public|private|protected|static|readonly)\s+)*([A-Za-z_]\w{4,})\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_]\w*)\s*=>/gm;
+    // C, C++ and C# declare a callable with a RETURN TYPE and no keyword at all, so neither
+    // `defRe` (wants a keyword) nor `methodRe` (wants the name straight after the modifiers)
+    // can see `int process_invoice_batch(...)` or `public void ProcessInvoice(...)`. Those
+    // three contributed TYPES only — and C has no classes, so a C repository contributed
+    // almost nothing at all, which is not the "under-collect on purpose" this scan intends.
+    //
+    // This IS the shape the scan otherwise refuses to widen, so it is anchored hard, and every
+    // clause below is load-bearing rather than defensive:
+    //   - a type token AND a name before the parens, so `if (x) {`, `while (x) {`,
+    //     `foreach (…) {`, `using (…) {`, `lock (…) {`, `catch (…) {` and `switch (…) {` all
+    //     have only ONE and cannot match;
+    //   - no `;` inside the parens, which is what excludes `for (a; b; c) {`;
+    //   - a `{` OR an `=>` after them, so a prototype (`int foo(void);`) and a bare call are
+    //     both out while C#'s expression-bodied member (`string Fmt(int id) => …;`) is in. The
+    //     `=>` arm cannot reach a lambda: `const f = (a) => …` carries a `=`, which the prefix
+    //     class excludes, and `items.Where(x => …)` has no WHITESPACE before its name, which
+    //     the name requires;
+    //   - `?`, `[`, `]` and `.` ARE in the prefix, because a return type is not one bare word:
+    //     `InvoiceDto?`, `InvoiceDto[]`, `System.String`, `Task<InvoiceDto?>`. MEASURED, five of
+    //     six C# declarations of those shapes were invisible without them. None of the four lets
+    //     a call through, for the whitespace reason above: `handler?.Invoke(x)` and
+    //     `list.Where(…)` both put the name flush against the `.`.
+    //   - a `Name::` chain may sit directly before the name, because C++ defines a member outside
+    //     its class as `void InvoiceProcessor::processInvoice(…) {` — MEASURED, every such
+    //     definition was missing. The chain does not reopen calls: a qualified call still has no
+    //     type token and whitespace in front of it, and ends in `;` rather than `{`.
+    // `isDistinctiveSymbol` still applies, so a single generic word never lands.
+    //
+    // Indentation is ALLOWED. Anchoring at column 0 looked like the safe choice and was simply
+    // wrong: a C# member sits inside a class, so the pattern could not see the language's
+    // normal formatting at all. The brace requirement is what excludes an indented CALL —
+    // `indented_call(arg);` ends in a semicolon — so the anchor was never what made this safe.
+    const cFuncRe =
+      /^[ \t]*[A-Za-z_][\w:<>,*&?.[\]\s]*?\s+\*?(?:[A-Za-z_]\w*::)*([A-Za-z_]\w{4,})\s*\([^;{)]*\)\s*(?:const\s*)?(?:\{|=>)/gm;
+    for (let m = cFuncRe.exec(body); m; m = cFuncRe.exec(body)) {
+      if (m[1] && !NON_SYMBOL_KEYWORDS.has(m[1]) && isDistinctiveSymbol(m[1])) {
+        symbols.add(m[1]);
       }
-      for (let m = defRe.exec(body); m; m = defRe.exec(body)) {
-        if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
-      }
-      for (let m = assignedFnRe.exec(body); m; m = assignedFnRe.exec(body)) {
-        if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
-      }
-      for (let m = methodRe.exec(body); m; m = methodRe.exec(body)) {
-        if (m[1] && !NON_SYMBOL_KEYWORDS.has(m[1]) && isDistinctiveSymbol(m[1])) {
-          symbols.add(m[1]);
-        }
-      }
-      for (let m = classPropFnRe.exec(body); m; m = classPropFnRe.exec(body)) {
-        if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
-      }
-      if (symbols.size > REPO_SYMBOL_CAP) break;
     }
-  } catch {
-    // best effort — no symbol backstop on failure
+    for (let m = defRe.exec(body); m; m = defRe.exec(body)) {
+      if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
+    }
+    for (let m = assignedFnRe.exec(body); m; m = assignedFnRe.exec(body)) {
+      if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
+    }
+    for (let m = methodRe.exec(body); m; m = methodRe.exec(body)) {
+      if (m[1] && !NON_SYMBOL_KEYWORDS.has(m[1]) && isDistinctiveSymbol(m[1])) {
+        symbols.add(m[1]);
+      }
+    }
+    for (let m = classPropFnRe.exec(body); m; m = classPropFnRe.exec(body)) {
+      if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
+    }
+    if (symbols.size > REPO_SYMBOL_CAP) break;
   }
   return symbols;
 }

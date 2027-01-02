@@ -367,12 +367,14 @@ export async function countFilesMatching(
  *  A caller that filters ignored directories out of its results still pays to enumerate them —
  *  `.venv`, `target`, `Pods` and the rest are walked in full and then discarded — so a caller
  *  that knows a directory is uninteresting should prune it as well as filter it. Results are
- *  unchanged either way; only the walking is skipped. */
+ *  unchanged either way; only the walking is skipped. Callers that cannot use a partial listing
+ *  can supply a stricter no-follow reader for every level of the walk. */
 export async function listFilesMatching(
   root: string,
   predicate: (relPath: string, isDir: boolean) => boolean,
   maxDepth = 3,
   prune?: (name: string, relPath: string) => boolean,
+  readDir = readdirNoFollow,
 ): Promise<string[]> {
   const out: string[] = [];
   await walk(
@@ -384,6 +386,7 @@ export async function listFilesMatching(
       if (predicate(rel, isDir)) out.push(rel);
     },
     prune,
+    readDir,
   );
   return out;
 }
@@ -397,6 +400,7 @@ async function walk(
   maxDepth: number,
   visit: Visitor,
   prune?: (name: string, relPath: string) => boolean,
+  readDir = readdirNoFollow,
 ): Promise<void> {
   if (depth > maxDepth) return;
   // No-follow, because this is the enumerator behind every `listFilesMatching` /
@@ -404,7 +408,7 @@ async function walk(
   // candidate set. A linked directory here would enumerate — and hand downstream readers — a tree
   // that is not this repository's. A `Dirent` answers the kind without following anything, so a
   // link is neither visited as a file nor descended as a directory.
-  const entries = await readdirNoFollow(wa.anchor, `${wa.prefix}${rel.split(path.sep).join('/')}`);
+  const entries = await readDir(wa.anchor, `${wa.prefix}${rel.split(path.sep).join('/')}`);
   if (entries === null) return;
   for (const entry of entries) {
     const childRel = rel ? path.join(rel, entry.name) : entry.name;
@@ -417,7 +421,7 @@ async function walk(
       // The directory itself was still visited above, so a caller counting or listing
       // directories sees it; only its contents are skipped.
       if (prune?.(entry.name, childRel)) continue;
-      await walk(wa, childRel, depth + 1, maxDepth, visit, prune);
+      await walk(wa, childRel, depth + 1, maxDepth, visit, prune, readDir);
     } else if (entry.isFile()) {
       visit(childRel, false);
     }

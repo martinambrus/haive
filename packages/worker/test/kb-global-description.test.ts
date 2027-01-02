@@ -15,6 +15,7 @@ vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal)
 });
 
 import { knowledgeAcquisitionStep } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
+import * as helpers from '../src/step-engine/steps/onboarding/_helpers.js';
 
 type Detected = Parameters<typeof knowledgeAcquisitionStep.apply>[1]['detected'];
 
@@ -90,6 +91,21 @@ const apply = (llmOutput: unknown, formValues: Record<string, unknown> = {}) =>
   });
 
 describe('08 global entries and descriptions', () => {
+  it('refuses promotion when the repository symbol listing fails', async () => {
+    const failure = Object.assign(new Error('listing failed'), { code: 'EMFILE' });
+    // Apply lists existing KB pages before it looks for symbols in the source tree.
+    const listing = vi
+      .spyOn(helpers, 'listFilesMatching')
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(failure);
+    try {
+      await expect(apply({ entries: [entry()] })).rejects.toBe(failure);
+      expect(h.promote).not.toHaveBeenCalled();
+    } finally {
+      listing.mockRestore();
+    }
+  });
+
   it('passes a global entry its description to the promotion', async () => {
     const out = await apply({
       entries: [entry({ description: 'Inline markup is copied into every cache entry.' })],

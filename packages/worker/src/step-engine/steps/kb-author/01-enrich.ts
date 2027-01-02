@@ -1,4 +1,5 @@
 import { globalKbCallOptions } from '@haive/shared/global-kb';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
@@ -522,12 +523,19 @@ export const kbAuthorEnrichStep: StepDefinition<KbAuthorDetect, KbAuthorApply> =
     // Anchored runs additionally check symbols DEFINED in that repo: a copied helper name is a
     // citation the path rules cannot see. Repo-less has neither a repo to resolve paths against
     // nor symbols to compare, so it scrubs line references only.
-    const repoSymbols = detected.hasRepo
-      ? await collectRepoSymbols(ctx.repoPath, null).catch(() => new Set<string>())
-      : new Set<string>();
-    const repoBasenames = detected.hasRepo
-      ? await collectRepoBasenames(ctx.repoPath).catch(() => new Set<string>())
-      : new Set<string>();
+    let repoSymbols: Set<string> | undefined;
+    let repoBasenames: Set<string> | undefined;
+    if (detected.hasRepo) {
+      try {
+        repoSymbols = await collectRepoSymbols(ctx.repoPath, null);
+        repoBasenames = await collectRepoBasenames(ctx.repoPath);
+      } catch (err) {
+        const { name, code } = safeErrorDetails(err);
+        const message = `KB enrichment could not scan the repository for citations (${code ?? name}).`;
+        if (!args.isFinalLlmAttempt) throw new RetryableParseError(`${message} Retrying.`);
+        throw new Error(`${message} Check repository access and retry.`);
+      }
+    }
     const scrubOptions = {
       repoPath: detected.hasRepo ? ctx.repoPath : null,
       repoSymbols,

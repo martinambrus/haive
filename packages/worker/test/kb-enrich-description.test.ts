@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RetryableParseError } from '../src/step-engine/step-definition.js';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { globalKbEntries } from '@haive/shared/global-kb';
@@ -12,6 +16,8 @@ const h = vi.hoisted(() => ({
   gdb: undefined as unknown,
   confirm: vi.fn(),
   boundaryError: null as Error | null,
+  failLeaf: '',
+  skipOpens: 0,
 }));
 
 vi.mock('node:fs/promises', async (original) => {
@@ -19,7 +25,8 @@ vi.mock('node:fs/promises', async (original) => {
   return {
     ...real,
     open: (...args: Parameters<typeof real.open>) => {
-      if (h.boundaryError && String(args[0]) === '/nonexistent') throw h.boundaryError;
+      if (h.boundaryError && path.basename(String(args[0])) === h.failLeaf && h.skipOpens-- === 0)
+        throw h.boundaryError;
       return real.open(...args);
     },
   };
@@ -70,6 +77,8 @@ function entry(id: string, over: Record<string, unknown> = {}): Record<string, u
   };
 }
 
+let repoPath = '/nonexistent';
+
 function setup(rows: Array<Record<string, unknown>>, task?: Record<string, unknown>) {
   const fake = createFakeDb({ tasks: schema.tasks, globalKbEntries });
   const noLocks = (handle: Record<string, unknown>) => ({ ...handle, execute: async () => {} });
@@ -83,7 +92,7 @@ function setup(rows: Array<Record<string, unknown>>, task?: Record<string, unkno
   const ctx = {
     db: fake.db,
     taskId: TASK,
-    repoPath: '/nonexistent',
+    repoPath,
     logger: { warn() {}, info() {} },
   } as never;
   const stored = (id: string) => fake.rows(globalKbEntries).find((r) => r.id === id)!;
@@ -328,6 +337,80 @@ describe('kb enrich and namespaces', () => {
 });
 
 describe('unreadable repository citations cannot be persisted', () => {
+  const cited = llm({
+    body: BODY + '\n\nCall buildInvoice().',
+    description: 'See InvoiceProcessor.css.',
+  });
+
+  beforeAll(async () => {
+    repoPath = await mkdtemp(path.join(tmpdir(), 'kb-enrich-'));
+    await mkdir(path.join(repoPath, 'dist'));
+    // Both collectors enter this directory once, and neither opens a source below it.
+    await mkdir(path.join(repoPath, 'assets'));
+    await writeFile(path.join(repoPath, 'assets/InvoiceProcessor.css'), '');
+    await mkdir(path.join(repoPath, 'lib'));
+    await writeFile(path.join(repoPath, 'lib/InvoiceProcessor.ts'), 'function buildInvoice() {}');
+    await writeFile(path.join(repoPath, 'lib/package.info'), 'name = Billing');
+  });
+  afterAll(() => rm(repoPath, { recursive: true, force: true }));
+  afterEach(() => {
+    h.boundaryError = null;
+    h.skipOpens = 0;
+  });
+
+  it('skips ignored directories and still scrubs both a symbol and a nested basename', async () => {
+    const { ctx, stored } = setup([skeleton()]);
+    h.failLeaf = 'dist';
+    h.boundaryError = Object.assign(new Error('ignored directory'), { code: 'EIO' });
+    const out = await kbAuthorEnrichStep.apply(ctx, {
+      detected: detected({ hasRepo: true }),
+      llmOutput: cited,
+      isFinalLlmAttempt: true,
+    } as never);
+    expect(out.scrubbed?.map((block) => block.reason)).toEqual([
+      'buildInvoice',
+      'InvoiceProcessor.css',
+    ]);
+    expect(stored(SKELETON)).toMatchObject({ status: 'draft', body: BODY, description: null });
+  });
+
+  it.each([
+    ['symbol listing', 'lib', 0, 'EMFILE'],
+    ['basename listing', 'assets', 1, 'EIO'],
+    ['source read', 'InvoiceProcessor.ts', 0, 'EIO'],
+    ['marker read', 'package.info', 0, 'EACCES'],
+  ] as const)('retries a failed %s without writing a draft', async (_, leaf, skip, code) => {
+    const { ctx, stored } = setup([skeleton()]);
+    const before = { ...stored(SKELETON) };
+    h.failLeaf = leaf;
+    h.skipOpens = skip;
+    h.boundaryError = Object.assign(new Error('private diagnostic'), { code });
+    const result = kbAuthorEnrichStep.apply(ctx, {
+      detected: detected({ hasRepo: true }),
+      llmOutput: cited,
+      isFinalLlmAttempt: false,
+    } as never);
+    await expect(result).rejects.toBeInstanceOf(RetryableParseError);
+    await expect(result).rejects.toThrow(code);
+    await expect(result).rejects.not.toThrow('private diagnostic');
+    expect(stored(SKELETON)).toEqual(before);
+  });
+
+  it('still refuses the draft when the final attempt cannot scan the repository', async () => {
+    const { ctx, stored } = setup([skeleton()]);
+    const before = { ...stored(SKELETON) };
+    h.failLeaf = 'lib';
+    h.boundaryError = Object.assign(new Error('private diagnostic'), { code: 'ENFILE' });
+    await expect(
+      kbAuthorEnrichStep.apply(ctx, {
+        detected: detected({ hasRepo: true }),
+        llmOutput: llm(),
+        isFinalLlmAttempt: true,
+      } as never),
+    ).rejects.toThrow(/ENFILE/);
+    expect(stored(SKELETON)).toEqual(before);
+  });
+
   it.each(
     ['body', 'description'].flatMap((field) =>
       ['EACCES', 'EIO', 'EMFILE'].map((code) => [field, code] as const),
@@ -335,18 +418,16 @@ describe('unreadable repository citations cannot be persisted', () => {
   )('keeps the skeleton unchanged when a %s citation lookup fails (%s)', async (field, code) => {
     const { ctx, stored } = setup([skeleton()]);
     const before = { ...stored(SKELETON) };
-    h.boundaryError = Object.assign(new Error(code + ': open /nonexistent'), { code });
-    try {
-      await expect(
-        kbAuthorEnrichStep.apply!(ctx, {
-          detected: detected({ hasRepo: true }),
-          llmOutput: llm({ [field]: 'See src/private-helper.ts for the rule.' }),
-          isFinalLlmAttempt: true,
-        } as never),
-      ).rejects.toBe(h.boundaryError);
-      expect(stored(SKELETON)).toEqual(before);
-    } finally {
-      h.boundaryError = null;
-    }
+    // Fail only the candidate probe so that both preceding scans can finish.
+    h.failLeaf = 'src';
+    h.boundaryError = Object.assign(new Error(code), { code });
+    await expect(
+      kbAuthorEnrichStep.apply!(ctx, {
+        detected: detected({ hasRepo: true }),
+        llmOutput: llm({ [field]: 'See src/private-helper.ts for the rule.' }),
+        isFinalLlmAttempt: true,
+      } as never),
+    ).rejects.toBe(h.boundaryError);
+    expect(stored(SKELETON)).toEqual(before);
   });
 });

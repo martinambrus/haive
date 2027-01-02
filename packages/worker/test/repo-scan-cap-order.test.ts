@@ -6,6 +6,8 @@ import { listFilesMatching } from '../src/step-engine/steps/onboarding/_helpers.
 import {
   collectRepoBasenames,
   collectRepoSymbols,
+  REPO_SYMBOL_CAP,
+  REPO_SYMBOL_FILE_CAP,
 } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
 
 vi.mock('../src/step-engine/steps/onboarding/_helpers.js', async (importOriginal) => ({
@@ -17,30 +19,27 @@ vi.mock('../src/step-engine/steps/onboarding/_helpers.js', async (importOriginal
 // in hash order, so two checkouts of one tree can list it differently. Once a repo passes the
 // file cap, what the scrub's collectors keep must not depend on that order. MEASURED on a real
 // 18,008-file WordPress repo: its walker order and its sorted order kept different subsets.
-//
-// More paths than the symbol file cap (4000), bracketed by two real files so the cap has to drop
-// one of them.
+
 const FIRST = 'a/alpha_helpers.php';
 const LAST = 'z/omega_helpers.php';
-const FILLER = Array.from({ length: 4500 }, (_, i) => `m/filler-${String(i).padStart(4, '0')}.php`);
-const LISTED = [FIRST, ...FILLER, LAST];
+const LISTED = [FIRST, 'm/filler.php', LAST];
 
 describe('the scrub collectors under the file cap', () => {
+  it('keeps the production scan limits', () => {
+    expect(REPO_SYMBOL_CAP).toBe(40_000);
+    expect(REPO_SYMBOL_FILE_CAP).toBe(4_000);
+  });
+
   it('keep the same basenames whatever order the walker lists files in', async () => {
-    // No file is read for basenames, so only the 40,000-NAME cap bounds them: exceed that.
-    const many = Array.from(
-      { length: 40_001 },
-      (_, i) => `m/filler-${String(i).padStart(5, '0')}.php`,
-    );
-    const listed = [FIRST, ...many, LAST];
-    vi.mocked(listFilesMatching).mockResolvedValueOnce([...listed]);
-    const forward = await collectRepoBasenames('/repo');
-    vi.mocked(listFilesMatching).mockResolvedValueOnce([...listed].reverse());
-    const reversed = await collectRepoBasenames('/repo');
+    vi.mocked(listFilesMatching).mockResolvedValueOnce([...LISTED]);
+    const forward = await collectRepoBasenames('/repo', 1);
+    vi.mocked(listFilesMatching).mockResolvedValueOnce([...LISTED].reverse());
+    const reversed = await collectRepoBasenames('/repo', 1);
 
     expect([...reversed].sort()).toEqual([...forward].sort());
     // The cap must actually bind, or equal sets prove nothing.
-    expect(forward.has('alpha_helpers.php') && forward.has('omega_helpers.php')).toBe(false);
+    expect(forward.has('alpha_helpers.php')).toBe(true);
+    expect(forward.has('omega_helpers.php')).toBe(false);
   });
 
   it('keep the same symbols whatever order the walker lists files in', async () => {
@@ -51,19 +50,11 @@ describe('the scrub collectors under the file cap', () => {
     await writeFile(path.join(dir, LAST), '<?php\nfunction omega_invoice_builder() {}\n', 'utf8');
 
     vi.mocked(listFilesMatching).mockResolvedValueOnce([...LISTED]);
-    const forward = await collectRepoSymbols(dir, null);
+    const forward = await collectRepoSymbols(dir, null, 1);
     vi.mocked(listFilesMatching).mockResolvedValueOnce([...LISTED].reverse());
-    const reversed = await collectRepoSymbols(dir, null);
+    const reversed = await collectRepoSymbols(dir, null, 1);
 
     expect([...reversed].sort()).toEqual([...forward].sort());
-    expect(forward.has('alpha_invoice_builder') || forward.has('omega_invoice_builder')).toBe(true);
-    expect(forward.has('alpha_invoice_builder') && forward.has('omega_invoice_builder')).toBe(
-      false,
-    );
-    // 30s, against vitest's 5s default. This case attempts reads for more paths than the symbol
-    // cap admits — that volume IS the thing under test, so it cannot shrink — and MEASURED it
-    // takes 1.4s alone. That margin does not survive the full suite: inside 353 files on
-    // parallel forks it has timed out at exactly 5007ms, twice, while passing in isolation every
-    // time. A load-sensitive default failing a correct test is not a signal worth keeping.
-  }, 30_000);
+    expect([...forward]).toEqual(['alpha_invoice_builder']);
+  });
 });
