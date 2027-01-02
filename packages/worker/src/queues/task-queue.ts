@@ -5737,11 +5737,18 @@ async function handleCleanupRepoResources(
   let editorContainerCleanupFailed = false;
   let runnerCleanupFailed = false;
   let workspaceCleanupFailed = false;
-  async function cleanupRunner(taskId: string, kill: (id: string) => Promise<number>) {
+  async function cleanupRunner(
+    taskId: string,
+    kind: 'ddev' | 'app',
+    kill: (id: string) => Promise<number>,
+  ) {
     try {
       await kill(taskId);
     } catch (err) {
-      logger.warn({ ...safeErrorDetails(err), taskId }, 'repo-cleanup: runner teardown failed');
+      logger.warn(
+        { ...safeErrorDetails(err), taskId, kind },
+        'repo-cleanup: runner teardown failed',
+      );
       runnerCleanupFailed = true;
       if (err instanceof RunnerProbeError) firstProbeError ??= err;
     }
@@ -5783,8 +5790,8 @@ async function handleCleanupRepoResources(
   await cleanupEditor();
   // Include failed tasks whose runners and editor were kept for recovery.
   for (const taskId of payload.taskIds) {
-    await cleanupRunner(taskId, killTaskDdevRunners);
-    await cleanupRunner(taskId, killTaskAppRunners);
+    await cleanupRunner(taskId, 'ddev', killTaskDdevRunners);
+    await cleanupRunner(taskId, 'app', killTaskAppRunners);
     await cleanupEditor(taskId);
   }
 

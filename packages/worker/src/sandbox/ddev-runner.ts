@@ -6375,7 +6375,9 @@ export async function ensureDdevDbForward(
  *  Safe to call for any task; returns the number removed. Rejects when docker cannot list or
  *  remove them, so a resolved call means they are gone. */
 export async function killTaskDdevRunners(taskId: string): Promise<number> {
-  const ids = await listOwnedTaskRunnerIds('haive.ddev', taskId).catch(rethrowDockerFailure);
+  const ids = await listOwnedTaskRunnerIds('haive.ddev', taskId).catch((err: unknown) => {
+    throw new RunnerProbeError(ddevRunnerName(taskId), err);
+  });
   let failure: unknown;
   if (ids.length > 0) {
     // A refusal must reject so task cleanup retains the access snapshots too.

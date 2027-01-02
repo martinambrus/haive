@@ -909,7 +909,7 @@ export function parsePublishedPort(dockerPortStdout: string): number | null {
 }
 
 /** Tear down every app-runner for a task. Safe to call for any task; returns the
- *  number removed. */
+ *  number removed. Rejects when Docker cannot list or remove them. */
 export async function killTaskAppRunners(taskId: string): Promise<number> {
   let ids: string[];
   try {
