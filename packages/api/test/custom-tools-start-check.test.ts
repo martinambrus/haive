@@ -47,18 +47,19 @@ const review = {
   tools: [{ name: 'lookup', action: 'rag-query', scope: 'global', description: 'Search' }],
 };
 const pin = { runListSnapshot: ['lead', stepId], customSteps: { [stepId]: review } };
+const write = vi.fn();
 const app = new Hono<AppEnv>();
 app.route('/tasks', taskRoutes);
 app.route('/admin/maintenance', maintenanceRoutes);
 app.onError(errorHandler);
-const post = (path: string, body: unknown) =>
+const request = (path: string, body: unknown, method = 'POST') =>
   app.request(path, {
-    method: 'POST',
+    method,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
 
-function setup(task?: Record<string, unknown>) {
+function setup(task?: Record<string, unknown>, step?: Record<string, unknown>) {
   const fake = createFakeDb({
     tasks: schema.tasks,
     repositories: schema.repositories,
@@ -99,19 +100,24 @@ function setup(task?: Record<string, unknown>) {
     if (task.currentStepId)
       fake.insert(schema.taskSteps, {
         taskId: id,
-        stepId: 'lead',
+        stepId: task.currentStepId,
         round: 0,
         iterationCount: 1,
         stepIndex: 0,
         status: 'failed',
+        ...step,
       });
   }
+  fake.hooks.beforeInsert = write;
+  fake.hooks.beforeUpdate = write;
+  fake.hooks.beforeDelete = write;
   return () =>
     structuredClone([
       fake.rows(schema.tasks),
       fake.rows(schema.taskSteps),
       fake.rows(schema.taskEvents),
       fake.rows(schema.auditEvents),
+      fake.rows(schema.taskStepCliChoices),
     ]);
 }
 
@@ -125,6 +131,8 @@ const action = `/tasks/${id}/action`;
 const stepAction = `/tasks/${id}/steps/lead/action`;
 const paused = { status: 'running', pausedAt: new Date(1) };
 const stopped = { currentStepId: 'lead' };
+const prompt = { currentStepId: stepId };
+const changeCli = `/tasks/${id}/steps/${stepId}/cli-provider`;
 
 it.each([
   ['create and start', '/tasks', { type: 'mine', title: 'Review', description: 'test' }, undefined],
@@ -135,42 +143,73 @@ it.each([
   ['admin Resume', '/admin/maintenance' + action, { action: 'resume' }, paused],
   ['step Retry', stepAction, { action: 'retry' }, stopped],
   ['step Resume', stepAction, { action: 'resume' }, stopped],
+  ['Retry with AI', `/tasks/${id}/steps/${stepId}/action`, { action: 'retry_ai' }, prompt],
+  [
+    'CLI change on a failed step',
+    changeCli,
+    { cliProviderId: null },
+    prompt,
+    { iterationCount: 0 },
+  ],
+  [
+    'CLI change on a parked step',
+    changeCli,
+    { cliProviderId: null },
+    { ...prompt, status: 'waiting_user' },
+    { status: 'waiting_form', iterationCount: 0, waitingStartedAt: new Date(1) },
+  ],
 ] as const)(
   'missing custom tool signing key refuses %s before any effect',
-  async (_, path, body, task) => {
-    const state = setup(task);
+  async (_, path, body, task, step?: Record<string, unknown>) => {
+    const state = setup(task, step);
     const before = state();
-    const response = await post(path, body);
+    const response = await request(path, body, path === changeCli ? 'PATCH' : 'POST');
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({
       code: 'custom-tools-no-signing-key',
       error: expect.stringMatching(/Review.*CONFIG_ENCRYPTION_KEY.*api.*worker/i),
     });
     expect(state()).toEqual(before);
+    // Create-and-start checks the pin inside the insert transaction and rolls it back.
+    if (task) expect(write).not.toHaveBeenCalled();
     expect(h.add).not.toHaveBeenCalled();
     expect(h.kill).not.toHaveBeenCalled();
   },
 );
 
+it.each([
+  ['mid-loop', { iterationCount: 1 }],
+  ['pending', { status: 'pending', iterationCount: 0 }],
+] as const)('allows a %s CLI change without a key when it queues no work', async (_, step) => {
+  setup(prompt, step);
+  const response = await request(changeCli, { cliProviderId: null }, 'PATCH');
+  expect(response.status).toBe(200);
+  expect(h.add).not.toHaveBeenCalled();
+});
+
 it('treats an empty key as missing and allows Start after configuration', async () => {
   setup({ status: 'created' });
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', '');
-  expect((await post(action, { action: 'start' })).status).toBe(409);
+  expect((await request(action, { action: 'start' })).status).toBe(409);
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', 'configured-for-test');
-  expect(await (await post(action, { action: 'start' })).json()).toMatchObject({ started: true });
+  expect(await (await request(action, { action: 'start' })).json()).toMatchObject({
+    started: true,
+  });
   expect(h.add).toHaveBeenCalledTimes(1);
 });
 
 it('does not require a key or read the tool switch for a prompt without tools', async () => {
   setup({ status: 'created', customSteps: { [stepId]: { ...review, tools: [] } } });
-  expect(await (await post(action, { action: 'start' })).json()).toMatchObject({ started: true });
+  expect(await (await request(action, { action: 'start' })).json()).toMatchObject({
+    started: true,
+  });
   expect(h.enabled).not.toHaveBeenCalled();
 });
 
 it('keeps the switch refusal ahead of the signing key check', async () => {
   setup({ status: 'created' });
   h.enabled.mockResolvedValueOnce(false);
-  expect(await (await post(action, { action: 'start' })).json()).toMatchObject({
+  expect(await (await request(action, { action: 'start' })).json()).toMatchObject({
     code: 'custom-tools-switched-off',
   });
 });

@@ -1555,7 +1555,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
   if (body.action === 'retry' && isGuardOwnedSkip(step, task.executionContract))
     throwGuardOwnedSkip();
 
-  if (body.action === 'retry' || body.action === 'resume')
+  if (body.action === 'retry' || body.action === 'retry_ai' || body.action === 'resume')
     assertCustomToolsSigningKey(task.customSteps);
 
   if (body.action === 'retry') {
@@ -2762,7 +2762,10 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
   }
 
   const { reruns, movesTask } = switchActionOf(step);
-  if (movesTask) await assertNewWorkAllowed();
+  if (movesTask) {
+    await assertNewWorkAllowed();
+    assertCustomToolsSigningKey(task.customSteps);
+  }
 
   const saveChoice = async (handle: Database | DbHandle) => {
     await writeStepCliChoice(handle, choice);
