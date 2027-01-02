@@ -590,7 +590,13 @@ runs before selection, at boot and every minute, up to 100 addresses per pass. I
 legacy `pending` rows, leaves live runs alone and returns pre-launch failures without
 spending a replay. A crash after launch without evidence gets one replay, then
 `uncertain`. A receiver ending or changing tenure closes pending work without retargeting.
-No steer, fan-out, DAG, Retry with AI or retention work runs through this path.
+
+PR 4b also covers DAG issue coders, reviewers and review-fix coders, workflow fan-out
+agents and Retry with AI repairs of eligible steps. A pass reads the inbox at most once.
+Each fresh prompt with tools reserves its own notices. A lost agent link returns them.
+Onboarding, tool-free agents, DAG advisors, merge resolvers, the replanner, recaps,
+probes, benchmarks, release revisits and saved or replayed prompts stay out.
+Steering and retention are separate.
 
 ## Rollback
 
