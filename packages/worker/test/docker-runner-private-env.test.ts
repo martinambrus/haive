@@ -20,6 +20,9 @@ vi.mock('node:child_process', () => ({
     return child;
   },
 }));
+import { ZaiAdapter } from '../src/cli-adapters/zai.js';
+import { providerPrivateEnvNames } from '../src/cli-adapters/private-env.js';
+import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 
 const hex = () => randomBytes(12).toString('hex');
@@ -141,5 +144,35 @@ describe('create guards release unstarted resources', () => {
     });
     expect(dockerCalls('rm')).toHaveLength(1);
     expect(dockerCalls('start')).toHaveLength(0);
+  });
+});
+
+describe('Z.AI copied private values at the host spawn boundary', () => {
+  it.each([
+    ['Z_AI_MODEL', 'CLAUDE_MODEL'],
+    ['Z_AI_API_URL', 'ANTHROPIC_BASE_URL'],
+  ])('delivers %s and %s privately on run and create', async (source, target) => {
+    const value = hex();
+    const secrets = { [source]: value };
+    const provider = {
+      envVars: {},
+      cliArgs: [],
+      model: null,
+      effortLevel: null,
+      disableThinking: false,
+    } as unknown as CliProviderRecord;
+    const spec = new ZaiAdapter().buildCliInvocation(provider, 'do x', { extraEnv: secrets });
+    const env = spec.env;
+    const privateEnvNames = providerPrivateEnvNames(env, secrets, spec.privateEnvNames);
+    await run({ env, privateEnvNames });
+    await run({ env, privateEnvNames, connectNetworks: ['internal-net'] });
+    for (const verb of ['run', 'create']) {
+      const call = dockerCalls(verb)[0]!;
+      expect(call.args.join('\0').includes(value)).toBe(false);
+      for (const name of [source, target]) {
+        expect(call.args[call.args.indexOf(name) - 1]).toBe('-e');
+        expect(call.env[name] === value).toBe(true);
+      }
+    }
   });
 });
