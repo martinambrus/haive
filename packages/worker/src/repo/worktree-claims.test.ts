@@ -26,6 +26,16 @@ async function capturedWhere(find: (db: Database) => Promise<unknown>) {
 }
 
 describe('findBranchClaimant', () => {
+  it('uses the latest non-skipped legacy setup branch when the branch column is absent', async () => {
+    const q = await capturedWhere((db) =>
+      findBranchClaimant(db, { repositoryId: 'r1', branchName: 'feature/x', taskId: 't1' }),
+    );
+    expect(q.sql).toContain("latest.output ->> 'branchName'");
+    expect(q.sql).toContain("latest.status <> 'skipped'");
+    expect(q.sql).toContain('order by latest.round desc limit 1');
+    expect(q.sql).toContain('latest.task_id = "tasks"."id"');
+  });
+
   it('matches the exact branch and any branch that maps to the same worktree directory', async () => {
     const q = await capturedWhere((db) =>
       findBranchClaimant(db, { repositoryId: 'r1', branchName: 'feature/x', taskId: 't1' }),

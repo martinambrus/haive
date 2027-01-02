@@ -177,7 +177,7 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   added to the step's warning), so a pass that
   lost the dir can push only what it merged. The directory is keyed rather than the repository
   because two repository rows can share one local path. The DAG executor needs none: its integration
-  worktree is the task's own feature worktree, which `findBranchClaimant` keeps to one task.
+  worktree is the task's own feature worktree, which `findBranchClaimant` keeps to one task (the branch column, else the latest setup output unless skipped, including directory-name collisions).
 - **A nested repository a fixer leaves in a resolved path is not committed** (`completeMergeHostSide`).
   The check is limited to the resolved paths, since a gitlink the merge itself brought in elsewhere is
   not the fixer's, and it is skipped when no path was sent to a fixer. Only the single-merge
@@ -330,6 +330,7 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   the ref it was merging and the directory is not a host checkout (`isHostCheckout`, a person's own); one per directory and merge head, so a re-driven cancel adds none. The task
   page shows it with an "Abort merge" button behind a confirm (`POST /tasks/:id/merges/abort`, owner
   only, cancelled tasks only, naming a directory an unsettled event reports).
+  For the left-merge report and Abort, legacy cancelled worktree sharers require a `task.cancelled` event inside `CANCEL_REDRIVE_LOOKBACK_MS` and no `task.cancel_finished` event.
   Every step-12 section that lands a merge commit on a named local base branch (clean merge, fixer finish,
   by-hand commit, squash replacement) appends `merge.landed` `{dir, repoPath, landedOn,
 baseShaBefore, baseShaAfter, landedAt}` in the same transaction as the step state, so it

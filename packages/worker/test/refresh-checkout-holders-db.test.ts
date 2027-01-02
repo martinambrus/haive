@@ -11,6 +11,7 @@ import { createDatabase, schema, type Database } from '@haive/database';
 import { checkoutHoldingTasks } from '../src/repo/refresh.js';
 import { CheckoutRepairNeededError } from '../src/repo/repair-needed.js';
 import {
+  findBranchClaimant,
   findDeferredCleanupSharer,
   findWorktreePathClaimant,
 } from '../src/repo/worktree-claims.js';
@@ -91,6 +92,8 @@ vi.mock('../src/project-state/rtk-conflict.js', async (original) => ({
 import { reconcileStrandedCloningRepos } from '../src/data-migrations.js';
 import { startRepoWorker } from '../src/queues/repo-queue.js';
 
+import { worktreeSharer } from '../src/step-engine/left-open-merge.js';
+
 const url = process.env.CHECKOUT_HOLDERS_TEST_URL;
 if (url && !new URL(url).pathname.startsWith('/checkout_holders_test')) {
   throw new Error('Use a dedicated checkout_holders_test database');
@@ -125,6 +128,117 @@ describe.skipIf(!url)('root checkout holders and refresh ownership', () => {
     if (!db) return;
     await db.delete(schema.users).where(eq(schema.users.id, userId));
     await db.$client.end({ timeout: 5 });
+  });
+
+  it.each([
+    ['exact legacy branch', null, 'done', 'feature/x', true],
+    ['legacy directory collision', null, 'done', 'feature-x', true],
+    ['empty column', '', 'done', 'feature/x', true],
+    ['column overrides legacy', 'other', 'done', 'feature/x', false],
+    ['column directory collision', 'feature-x', 'done', 'other', true],
+    ['latest skipped', null, 'skipped', 'feature/x', false],
+    ['latest reset', null, 'pending', null, false],
+    ['latest moved', null, 'done', 'other', false],
+  ] as const)('branch admission: %s', async (_label, column, stepStatus, branch, expected) => {
+    const id = randomUUID();
+    const caller = randomUUID();
+    await db.insert(schema.tasks).values({
+      id,
+      userId,
+      repositoryId,
+      type: 'workflow',
+      title: 'legacy',
+      status: 'failed',
+      worktreeBranch: column,
+    });
+    try {
+      await db.insert(schema.taskSteps).values([
+        {
+          taskId: id,
+          stepId: '01-worktree-setup',
+          stepIndex: 1,
+          title: 'Worktree setup',
+          round: 0,
+          status: 'done',
+          output: { branchName: 'feature/x' },
+        },
+        {
+          taskId: id,
+          stepId: '01-worktree-setup',
+          stepIndex: 1,
+          title: 'Worktree setup',
+          round: 1,
+          status: stepStatus,
+          output: branch ? { branchName: branch } : null,
+        },
+      ]);
+      const claimant = await findBranchClaimant(db, {
+        repositoryId,
+        branchName: 'feature/x',
+        taskId: caller,
+      });
+      expect(claimant?.id ?? null).toBe(expected ? id : null);
+      if (expected) expect(claimant?.worktreeBranch).toBe(column || branch);
+      expect(
+        await findBranchClaimant(db, { repositoryId, branchName: 'feature/x', taskId: id }),
+      ).toBeNull();
+      await db.update(schema.tasks).set({ status: 'completed' }).where(eq(schema.tasks.id, id));
+      expect(
+        await findBranchClaimant(db, { repositoryId, branchName: 'feature/x', taskId: caller }),
+      ).toBeNull();
+    } finally {
+      await db.delete(schema.tasks).where(eq(schema.tasks.id, id));
+    }
+  });
+
+  it.each([
+    ['live legacy', 'running', null, null, false, true],
+    ['pending legacy teardown', 'cancelled', null, 0, false, true],
+    ['finished legacy teardown', 'cancelled', null, 0, true, false],
+    ['six-day legacy cancel', 'cancelled', null, 6, false, true],
+    ['old legacy cancel', 'cancelled', null, 8, false, false],
+    ['eventless legacy cancel', 'cancelled', null, null, false, false],
+    ['completed legacy', 'completed', null, 0, false, false],
+    ['empty path fallback', 'cancelled', '', 0, false, true],
+    ['column overrides legacy', 'cancelled', '/other', 0, false, false],
+    ['column retains old teardown', 'cancelled', '/repo/shared', null, false, true],
+  ] as const)('teardown sharer: %s', async (_label, status, column, days, finished, expected) => {
+    const id = randomUUID();
+    const dir = '/repo/shared';
+    await db.insert(schema.tasks).values({
+      id,
+      userId,
+      repositoryId,
+      type: 'workflow',
+      title: 'sharer',
+      status,
+      worktreePath: column,
+    });
+    try {
+      await db.insert(schema.taskSteps).values({
+        taskId: id,
+        stepId: '01-worktree-setup',
+        stepIndex: 1,
+        title: 'Worktree setup',
+        round: 0,
+        status: 'done',
+        output: { worktreePath: dir },
+      });
+      if (days !== null)
+        await db.insert(schema.taskEvents).values({
+          taskId: id,
+          eventType: 'task.cancelled',
+          createdAt: new Date(Date.now() - days * 86400000),
+        });
+      if (finished)
+        await db
+          .insert(schema.taskEvents)
+          .values({ taskId: id, eventType: 'task.cancel_finished' });
+      expect((await worktreeSharer(db, dir, randomUUID()))?.id ?? null).toBe(expected ? id : null);
+      expect(await worktreeSharer(db, dir, id)).toBeNull();
+    } finally {
+      await db.delete(schema.tasks).where(eq(schema.tasks.id, id));
+    }
   });
 
   it.each(['success', 'final failure'])(

@@ -1,6 +1,8 @@
 import { pendingMetadataControl } from '../../test/support/pending-metadata-control.js';
 import * as aside from '../project-state/set-aside.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import type { Database } from '@haive/database';
 import { logger } from '@haive/shared';
 
@@ -35,7 +37,10 @@ vi.mock('./merge-dir-claim.js', () => ({
   },
   liveClaimHolder: async () => null,
 }));
-vi.mock('../repo/worktree-claims.js', () => ({ findWorktreePathClaimant: async () => null }));
+vi.mock('../repo/worktree-claims.js', async (original) => ({
+  ...(await original<typeof import('../repo/worktree-claims.js')>()),
+  findWorktreePathClaimant: async () => null,
+}));
 vi.mock('../queues/cli-exec/secret-mask.js', () => ({ taskSecretMaskPolicy: async () => ({}) }));
 vi.mock('./step-ownership.js', () => ({
   appendStepWarning: async (_db: unknown, id: string) => ({ id }),
@@ -54,6 +59,7 @@ import type { TaskStepRow } from './step-runner.js';
 function chainDb(results: unknown[][], findFirst: unknown = null) {
   const inserted: unknown[] = [];
   const updates: unknown[] = [];
+  const wheres: SQL[] = [];
   const queue = [...results];
   const chain = (): unknown =>
     new Proxy(() => undefined, {
@@ -62,7 +68,10 @@ function chainDb(results: unknown[][], findFirst: unknown = null) {
           const value = queue.shift() ?? [];
           return (resolve: (v: unknown) => void) => resolve(value);
         }
-        return () => chain();
+        return (...args: unknown[]) => {
+          if (prop === 'where') wheres.push(args[0] as SQL);
+          return chain();
+        };
       },
     });
   const db = {
@@ -86,7 +95,7 @@ function chainDb(results: unknown[][], findFirst: unknown = null) {
       }),
     }),
   };
-  return { db: db as unknown as Database, inserted, updates };
+  return { db: db as unknown as Database, inserted, updates, wheres };
 }
 
 describe('recordLeftOpenMerges', () => {
@@ -311,6 +320,16 @@ describe('abortLeftMerge', () => {
         payload: expect.objectContaining({ outcome: 'refused', dir: '/repo', mergeHead: 'm1' }),
       }),
     ]);
+  });
+
+  it('checks legacy cancelled sharers with a bounded cancellation event and no finish', async () => {
+    const { db, wheres } = fixture();
+    await abortLeftMerge(db, { taskId: 'task-1', userId: 'u', dir: '/repo', mergeHead: 'm1' });
+    const queries = wheres.map((where) => new PgDialect().sqlToQuery(where));
+    const q = queries.find((q) => q.sql.includes('task.cancel_finished'))!;
+    expect(q.sql).toContain("latest.output ->> 'worktreePath'");
+    expect(q.sql).toContain('task.cancelled');
+    expect(q.params.some((p) => typeof p === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(p))).toBe(true);
   });
 
   it('refuses while a cancelled task sharing the worktree has not finished tearing down', async () => {
