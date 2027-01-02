@@ -297,7 +297,7 @@ it('T1124 shows every onboarding destination and refuses a changed pushurl befor
     originError: expect.stringContaining('Every fetch and push address'),
   });
   expect(next.originError).toMatch(
-    /remote changed since.*approved.*commit.*local branch `main`.*Repositories page.*push.*by hand/i,
+    /origin does not match what you approved in step 12.*commit.*local branch `main`.*Repositories page.*push.*by hand/i,
   );
   expect(next.originError).not.toMatch(/retry/i);
   await expect(

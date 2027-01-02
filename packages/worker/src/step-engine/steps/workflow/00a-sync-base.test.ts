@@ -1371,7 +1371,7 @@ it.each(['unchanged', 'changed'])('step 13 push with pushurl %s after approval',
         result: {
           status: 'failed',
           error: expect.stringMatching(
-            /remote changed since.*approved.*commit.*local branch `main`.*Repositories page.*push.*by hand/i,
+            /origin does not match what you approved in step 12.*commit.*local branch `main`.*Repositories page.*push.*by hand/i,
           ),
         },
       });

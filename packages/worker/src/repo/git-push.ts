@@ -108,7 +108,7 @@ export const PUSH_MISMATCH =
 
 export function onboardingPushMismatch(branch: string | null): string {
   const local = branch ? `the local branch ${code(branch)}` : 'the local branch';
-  return `Push skipped. The remote changed since you approved it in step 12. Your commit stays on ${local}. Every fetch and push address of origin must match the approved destination. Check the remote on the Repositories page, remove any extra address or push rewrite in the repository terminal, then push the branch by hand.`;
+  return `Push skipped. origin does not match what you approved in step 12. Your commit stays on ${local}. Every fetch and push address of origin must match the approved destination. Check the remote on the Repositories page, remove any extra address or push rewrite in the repository terminal, then push the branch by hand.`;
 }
 
 export class PushMismatchError extends Error {
