@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { schema } from '@haive/database';
 import { projectTaskClaimEvent } from '../src/task-claim-events.js';
+import { readFile } from 'node:fs/promises';
 
 const source = {
   id: 'source-task',
@@ -269,5 +270,24 @@ describe('claim event projection', () => {
     expect(
       projectTaskClaimEvent({ ...event, announceKind: null }, delivery, source, foreign),
     ).toBeNull();
+  });
+});
+
+describe('claim event package entry', () => {
+  it('exports the projection from the path the docs name', async () => {
+    const manifest = JSON.parse(
+      await readFile(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { exports: Record<string, { import: string; types: string }> };
+    const entry = manifest.exports['./task-claim-events'];
+    expect(entry).toEqual({
+      types: './dist/task-claim-events.d.ts',
+      import: './dist/task-claim-events.js',
+    });
+    const source = new URL(
+      entry!.import.replace('./dist/', '../src/').replace(/\.js$/, '.ts'),
+      import.meta.url,
+    );
+    const mod = (await import(source.href)) as Record<string, unknown>;
+    expect(mod.projectTaskClaimEvent).toBe(projectTaskClaimEvent);
   });
 });
