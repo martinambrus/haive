@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, it, expect } from 'vitest';
-import type { Database } from '@haive/database';
+import { schema, type Database } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
 import { addWorktreeSubmodule } from '../../test/support/submodule-worktree.js';
 import { pruneWorktreesBeforeAdd } from './git-workspace.js';
 import { WORKTREE_SUBDIR } from './worktree-paths.js';
@@ -296,6 +298,33 @@ describe('removeTaskWorktree', () => {
       expect(res).toMatchObject({ removed: false, worktreePath: wt, branchDeleted: false });
       expect(await exists(wt)).toBe(true);
       expect(await branchExists(root, 'feat')).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the worktree when a live sharer recorded its path only in setup', async () => {
+    const { root, wt } = await setupRepoWithWorktree();
+    try {
+      const fake = createFakeDb({
+        tasks: schema.tasks,
+        taskSteps: schema.taskSteps,
+        taskEvents: schema.taskEvents,
+      });
+      const taskId = randomUUID();
+      const sharer = randomUUID();
+      fake.insert(schema.tasks, { id: taskId, status: 'cancelled', worktreePath: wt });
+      fake.insert(schema.tasks, { id: sharer, status: 'running', worktreePath: null });
+      fake.insert(schema.taskSteps, {
+        taskId: sharer,
+        stepId: '01-worktree-setup',
+        round: 0,
+        status: 'done',
+        output: { worktreePath: wt },
+      });
+      const res = await removeTaskWorktree(fake.db as unknown as Database, taskId);
+      expect(res).toMatchObject({ removed: false, worktreePath: wt, branchDeleted: false });
+      expect(await exists(wt)).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -7,6 +7,7 @@ import type { FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { StepSupersededError, updateOwnedStep } from '../../step-ownership.js';
 import { describeChanges, readUncommittedChanges } from '../../../repo/worktree-changes.js';
+import { findWorktreePathClaimant } from '../../../repo/worktree-claims.js';
 import { removeWorktreeDir } from '../../../repo/worktree-remove.js';
 import { submoduleHistoryAtRisk } from '../../../repo/submodule-history.js';
 import { killTaskDdevRunners } from '../../../sandbox/ddev-runner.js';
@@ -251,6 +252,21 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
     if (kept) {
       ctx.logger.warn({ worktreePath: d.worktreePath }, kept.message);
       return { finalized: true, removed: false, message: `finalized — ${kept.message}` };
+    }
+    const sharer = await findWorktreePathClaimant(ctx.db, {
+      worktreePath: d.worktreePath,
+      taskId: ctx.taskId,
+    });
+    if (sharer) {
+      ctx.logger.warn(
+        { worktreePath: d.worktreePath, sharerTaskId: sharer.id, sharerStatus: sharer.status },
+        'pr-wait worktree kept because another live task claims it',
+      );
+      return {
+        finalized: true,
+        removed: false,
+        message: `Finalized. The worktree at ${d.worktreePath} is still in use by task ${sharer.id}.`,
+      };
     }
     const res = await removeWorktreeDir(ctx.repoPath, d.worktreePath);
     if (!res.removed) {

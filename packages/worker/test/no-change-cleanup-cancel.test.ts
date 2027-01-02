@@ -22,6 +22,7 @@ import {
 
 const h = vi.hoisted(() => ({
   worktree: '',
+  legacy: false,
   sharer: false,
   failRefusal: false,
   retainAuth: false,
@@ -205,6 +206,7 @@ vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal)
 const job = { name: TASK_JOB_NAMES.CANCEL, data: { taskId: 'task', userId: 'user' } } as Job;
 beforeEach(() => {
   h.worktree = '';
+  h.legacy = false;
   h.sharer = false;
   h.failRefusal = false;
   h.calls = [];
@@ -236,6 +238,10 @@ beforeEach(() => {
     table: undefined as unknown,
     where: () => builder,
     orderBy: () => builder,
+    limit: async () =>
+      h.legacy && builder.table === schema.taskSteps
+        ? [{ output: { mode: 'worktree', worktreePath: h.worktree, branchName: 'feature' } }]
+        : [],
     for: async () =>
       builder.table === schema.tasks
         ? [{ ...task, status: h.completing ? 'completed' : 'cancelled' }]
@@ -266,7 +272,7 @@ beforeEach(() => {
                 ...task,
                 status: h.completing ? 'completed' : 'cancelled',
                 type: h.type,
-                worktreePath: h.worktree || '/wt',
+                worktreePath: h.legacy ? null : h.worktree || '/wt',
                 runListSnapshot: h.completing ? h.runList : ['12-no-change-cleanup'],
               },
       },
@@ -516,6 +522,7 @@ const cancelRestoreCases = [
   'queue failure',
   'completed',
   'successor',
+  'legacy successor',
 ];
 it.each(cancelRestoreCases)(
   'Cancel retains an owed backup and Discard retries cleanup (%s)',
@@ -533,6 +540,7 @@ it.each(cancelRestoreCases)(
       await writeFile(backup, 'data');
       // With a staged sharer, spy on the ordinary branch deletion path.
       h.worktree = mode === 'staged sharer' ? '' : worktreePath;
+      h.legacy = mode === 'legacy successor';
       const { dev, ino } = await stat(dir, { bigint: true });
       h.journal = staged
         ? [
@@ -610,7 +618,7 @@ it.each(cancelRestoreCases)(
       await processTaskJob({ name, data: { ...data, receiptId: 'rolled-back' } } as Job);
       await access(backup);
       // A later task that adopted the directory, even an ended one, keeps it.
-      h.sharer = mode === 'successor';
+      h.sharer = mode === 'successor' || mode === 'legacy successor';
       await processTaskJob({ name, data } as Job);
       if (h.sharer) {
         await access(backup);
