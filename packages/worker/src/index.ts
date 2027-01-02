@@ -118,9 +118,8 @@ async function main(): Promise<void> {
   // Reap private files left by the prior worker after its container cleanup.
   // A failed removal or listing is logged, but cannot prevent worker recovery.
   await reapPlanChatSnapshotsAtBoot();
-  // Reap env templates that never reached 'ready' and have no live task — leftovers
-  // from a task that ended before its image built (or a crash mid-build). The 'ready'
-  // dockerfile-hash reuse cache is left intact (only repo-delete GCs that).
+  // Reap non-ready templates with no links or only completed/cancelled links.
+  // Keep failed tasks' templates for Retry and the entire ready cache.
   await reapOrphanEnvTemplates(getDb()).catch((err) => {
     logger.warn({ err }, 'orphan env-template reap on boot failed');
   });

@@ -2476,7 +2476,7 @@ re-declared by step 01) while its own build form, shown before the fork, offers 
 tag. A contract-2 row built before
 this rule keeps its stored tag until step 03 rebuilds it, which moves the tag and removes the
 superseded image by id.
-Retrying dependency declaration sets the existing template to `pending` and clears its hash and tag even when the dependency values and saved Dockerfile are unchanged. Step 02 restores the same hash and step 03 builds because the row is no longer ready; the old image id stays available for cleanup. Both contracts take this path. A control drives 01 → 02 → 03 with a fake Docker runner and pins that the contract-2 default tag is identical before and after, while 03 calls the build and records its new image id. This rebuild is not caused by the id-suffix tag rule, so that rule and the existing invalidation behavior remain unchanged. The reported legacy reuse was not reproduced on the same-row path; step 02 can separately relink onto an already-ready hash match, which has its own reuse controls. No real image build is needed for this control.
+Retrying dependency declaration with unchanged inputs leaves a shared template untouched. For an unshared template, Retry sets the row to `pending` and clears its hash and tag even when the dependency values and saved Dockerfile are unchanged. Step 02 restores the same hash and step 03 builds because the row is no longer ready; the old image id stays available for cleanup. Both contracts take this path. A control drives 01 → 02 → 03 with a fake Docker runner and pins that the contract-2 default tag is identical before and after, while 03 calls the build and records its new image id. This rebuild is not caused by the id-suffix tag rule, so that rule and the existing invalidation behavior remain unchanged. The reported legacy reuse was not reproduced on the same-row path; step 02 can separately relink onto an already-ready hash match, which has its own reuse controls. No real image build is needed for this control.
 
 The task picks the replacement up on that Retry: it resets 01 and every later step, so 02, 03, 04,
 01b and 01b1 build and verify the new row. Other tasks keep what they link, and a task that is
@@ -2616,12 +2616,11 @@ database. `require-dev` is outside this detector's scope. No extra manifest read
 or general extension detector is added. DDEV still owns its PHP and database;
 its Dockerfile and declared-dependency identity are unchanged.
 
-Deployment does not rewrite saved Dockerfiles, mark existing PHP templates stale,
-or force a rebuild. `envTemplateHash` hashes saved Dockerfile text plus canonical
-declared deps, rather than generator source. Rendering the corrected Dockerfile
-changes that hash, but a saved Dockerfile and matching prior-task form text remain
-reusable when their declared deps match. Rebuilding an old saved body alone will
-still build the old body. To update one, submit the corrected Dockerfile and
+Step 02 adds the missing driver in place after the declared `php<v>-cli` in
+a saved or replayed `apt-get install` or `apt install` command. It skips
+`FROM php:` images, bodies without that install, and those already installing
+the versioned or unversioned driver. If the PDO check (`php -m`) fails in 04,
+use Retry on Generate Dockerfile (02) to correct the image definition and
 rebuild it. A new Composer-driver key discovered on dependency declaration takes
 the existing changed-deps path: invalidate the old body/image, or fork the row
 when other live tasks share it, then regenerate and build. There is no schema or

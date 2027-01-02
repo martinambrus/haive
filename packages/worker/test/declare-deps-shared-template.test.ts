@@ -191,10 +191,8 @@ describe('01-declare-deps apply on a shared env template', () => {
     expect((h.updated[0]?.declaredDeps as Record<string, unknown>).webserver).toBe('apache-fpm');
   });
 
-  it('writes in place on a shared row when the definition is unchanged', async () => {
-    // Capture what apply() builds from these form values, then feed it back as the
-    // shared row's deps: an unchanged re-declaration redefines nothing, so there is
-    // nothing to protect the sharers from.
+  it('leaves a shared row untouched when the definition is unchanged', async () => {
+    // Replay the exact deps produced by the form so the only difference is sharing.
     const probe = makeHarness(
       { id: 'tpl-solo', baseImage: 'ubuntu:24.04', declaredDeps: NGINX_DEPS },
       [],
@@ -207,6 +205,7 @@ describe('01-declare-deps apply on a shared env template', () => {
     ]);
     const out = await run(h);
     expect(out.envTemplateId).toBe('tpl-shared');
+    expect(h.updated).toEqual([]);
     expect(h.inserted).toEqual([]);
   });
 });

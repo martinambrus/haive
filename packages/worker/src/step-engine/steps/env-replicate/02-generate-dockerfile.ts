@@ -6,7 +6,7 @@ import { assertDependencyTokens } from './_dependency-tokens.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { assertVersionToken, type FormSchema } from '@haive/shared';
-import type { StepDefinition } from '../../step-definition.js';
+import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { stableStringify } from './01-declare-deps.js';
 import {
   DEFAULT_GO_VERSION,
@@ -17,6 +17,7 @@ import {
   hashDockerfile,
   linkTaskToEnvTemplate,
   liveTasksSharingEnvTemplate,
+  phpDatabaseDriver,
 } from './_shared.js';
 
 /** Identity of an env template: its Dockerfile text AND the deps it was declared
@@ -77,16 +78,12 @@ export const generateDockerfileStep: StepDefinition<
     const declaredDeps = (row.declaredDeps ?? {}) as Record<string, unknown>;
     assertDependencyTokens(declaredDeps);
     assertKnownLspInstallContract(declaredDeps);
-    // Reuse a previously-saved Dockerfile, EXCEPT when it still targets a PHP
-    // version no apt repo can install (the pre-fix php<5.6 output). Such a
-    // Dockerfile can never build, so re-render from declared deps — which now
-    // floors PHP to 5.6 — so the step self-heals on retry instead of the user
-    // having to hand-edit it. A re-rendered Dockerfile is buildable, so this
-    // does not loop. The same goes for one that enables a corepack Node no longer ships.
+    // Retry repairs old generator output that cannot build or pass verification.
+    // Preserve hand edits when the saved body is still usable.
     const saved = row.generatedDockerfile;
     const dockerfile =
       saved && !dockerfileTargetsUnbuildablePhp(saved) && !dockerfileEnablesMissingCorepack(saved)
-        ? saved
+        ? addMissingPhpDriver(ctx, row.id, saved, declaredDeps)
         : renderDockerfile(row.baseImage, declaredDeps);
     return {
       envTemplateId: row.id,
@@ -105,22 +102,27 @@ export const generateDockerfileStep: StepDefinition<
    *  reads declaredDeps (01c-ddev-env, 01a-app-boot, 01d-browser-access) then sees the old
    *  environment.
    *
-   *  Resolve it structurally rather than by inspecting the Dockerfile text: the reused
-   *  bytes identify the template they were saved on, so compare that template's declared
-   *  deps with this task's. Equal deps means the difference is a hand-edit worth keeping.
-   *  Different deps means the text can no longer speak for this environment — drop it and
-   *  take the freshly rendered Dockerfile detect() built from the current deps. */
+   *  Compare the reused bytes and current deps against the stored hash. Even an
+   *  exact match can predate PHP driver installation, so check that before reuse. */
   async reconcileReusedFormValues(ctx, detected, reused) {
-    const dockerfile = String(reused.dockerfile ?? '').trim();
-    if (!dockerfile) return reused;
+    const dockerfile = String(reused.dockerfile ?? '');
+    if (!dockerfile.trim()) return reused;
     // A row keyed on (these bytes, THIS task's deps) means the reused text still
     // speaks for this environment, so the difference is a hand-edit worth keeping.
     const source = await findEnvTemplateByHash(
       ctx.db,
       ctx.userId,
-      envTemplateHash(dockerfile, detected.declaredDeps),
+      envTemplateHash(dockerfile.trim(), detected.declaredDeps),
     );
-    if (source) return reused;
+    if (source) {
+      const updated = addMissingPhpDriver(
+        ctx,
+        detected.envTemplateId,
+        dockerfile,
+        detected.declaredDeps,
+      );
+      return updated === dockerfile ? reused : { ...reused, dockerfile: updated };
+    }
     ctx.logger.info(
       { envTemplateId: detected.envTemplateId },
       'reused dockerfile predates a declared-deps change; re-rendering from current deps',
@@ -553,16 +555,9 @@ export function renderDockerfile(baseImage: string, rawDeps: Record<string, unkn
     // Install drivers beside the interpreter, after the same source setup and
     // with the same normalized/floored version. A database client alone cannot
     // serve PDO. Composer may require more than the declared database's driver.
-    const databaseExtension =
-      deps.database?.kind === 'sqlite'
-        ? 'sqlite3'
-        : deps.database?.kind === 'postgres'
-          ? 'pgsql'
-          : deps.database?.kind === 'mysql' || deps.database?.kind === 'mariadb'
-            ? 'mysql'
-            : null;
+    const driver = phpDatabaseDriver(deps.database?.kind);
     const extensions = new Set(deps.phpDatabaseExtensions ?? []);
-    if (databaseExtension) extensions.add(databaseExtension);
+    if (driver) extensions.add(driver.packageSuffix);
     // Only fixed package suffixes reach the shell, including for stored deps.
     const databasePackages = ['mysql', 'pgsql', 'sqlite3']
       .filter((extension) => extensions.has(extension))
@@ -988,6 +983,66 @@ function clampPhpToInstallable(version: string): string {
   if (!Number.isFinite(major)) return version;
   const belowFloor = major < 5 || (major === 5 && (!Number.isFinite(minor) || minor < 6));
   return belowFloor ? '5.6' : version;
+}
+
+// Keep offsets into the original text. Docker removes whole comment lines in a
+// continuation, but a hash within RUN belongs to the shell (e.g. a quoted URL).
+function* aptInstallPackages(dockerfile: string) {
+  const body = dockerfile
+    .replace(/^[ \t]*#[^\r\n]*/gm, (line) => ' '.repeat(line.length))
+    .replace(/\\[ \t]*\r?\n(?:[ \t]*\r?\n)*/g, (join) => ' '.repeat(join.length));
+  for (const run of body.matchAll(/^[ \t]*RUN[ \t]+.*/gim)) {
+    // Only literal arguments of a shell-form install command are safe to edit.
+    // Keep quotes together so echoed commands and separators in strings are inert.
+    let state: 'command' | 'apt' | 'install' | 'other' = 'command';
+    let redirect = false;
+    const words = /[;&|()]|(?:[^\s;&|()'"\\]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+/g;
+    for (const token of run[0].matchAll(words)) {
+      const word = token[0];
+      if (word.startsWith('#')) break;
+      if (redirect) {
+        redirect = false;
+        continue;
+      }
+      if (/^\d*[<>]+$/.test(word)) {
+        redirect = true;
+      } else if (/^[;&|()]$/.test(word)) {
+        state = 'command';
+      } else if (state === 'command') {
+        if (/^(?:RUN$|--|\w+=|sudo$)/i.test(word)) continue;
+        state = word === 'apt' || word === 'apt-get' ? 'apt' : 'other';
+      } else if (state === 'apt') {
+        if (!word.startsWith('-')) state = word === 'install' ? 'install' : 'other';
+      } else if (state === 'install') {
+        const name = word.replace(/^(['"])(.*)\1$/, '$2');
+        yield { name, end: run.index + token.index + word.length };
+      }
+    }
+  }
+}
+
+function addMissingPhpDriver(
+  ctx: StepContext,
+  envTemplateId: string,
+  dockerfile: string,
+  deps: DeclaredDepsShape,
+): string {
+  if (deps.containerTool === 'ddev' || !deps.runtimes?.includes('php')) return dockerfile;
+  const driver = phpDatabaseDriver(deps.database?.kind);
+  if (!driver || /^\s*FROM\s+php:/im.test(dockerfile)) return dockerfile;
+  const version = clampPhpToInstallable(normalizePhpVersion(deps.versions?.php ?? '8.3'));
+  const packageName = `php${version}-${driver.packageSuffix}`;
+  let insertAt: number | undefined;
+  for (const { name, end } of aptInstallPackages(dockerfile)) {
+    if (name === packageName || name === `php-${driver.packageSuffix}`) return dockerfile;
+    if (name === `php${version}-cli`) insertAt ??= end;
+  }
+  if (insertAt === undefined) return dockerfile;
+  ctx.logger.info(
+    { envTemplateId, packageName },
+    'adding missing PHP database driver to saved Dockerfile',
+  );
+  return `${dockerfile.slice(0, insertAt)} ${packageName}${dockerfile.slice(insertAt)}`;
 }
 
 // True when a Dockerfile asks apt to install a PHP package below the 5.6 floor

@@ -17,12 +17,15 @@ import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import type { StepDefinition } from '../../step-definition.js';
 import { defaultDockerRunner, type DockerRunner } from '../../../sandbox/docker-runner.js';
-import { getTaskEnvTemplate } from './_shared.js';
+import { ToolOutputError } from '../../../tool-output-error.js';
+import { safeErrorMessage } from '@haive/shared/logger';
+import { getTaskEnvTemplate, phpDatabaseDriver } from './_shared.js';
 
 export interface SmokeCheck {
   id: string;
   label: string;
   cmd: string[];
+  requiredPhpModule?: string;
 }
 
 export interface VerifyEnvironmentDetect {
@@ -41,6 +44,7 @@ export interface VerifyEnvironmentReport {
   stdout: string;
   stderr: string;
   durationMs: number;
+  timedOut: boolean;
   passed: boolean;
   error?: string;
 }
@@ -75,7 +79,14 @@ export function buildSmokeChecks(deps: DeclaredDepsShape): SmokeCheck[] {
   // they were deliberately excluded from the image, so don't smoke-check them
   // here (they'd fail). 04 only verifies what's actually in the sandbox.
   if (runtimes.includes('php') && deps.containerTool !== 'ddev') {
-    checks.push({ id: 'php', label: 'PHP', cmd: ['php', '--version'] });
+    // Keep the module probe under the PHP selection so saved answers also run it.
+    const driver = phpDatabaseDriver(deps.database?.kind);
+    checks.push({
+      id: 'php',
+      label: driver ? `PHP with ${driver.module}` : 'PHP',
+      cmd: ['php', '--version'],
+      ...(driver ? { requiredPhpModule: driver.module } : {}),
+    });
   }
   if (runtimes.includes('python')) {
     checks.push({
@@ -167,6 +178,28 @@ export function buildSmokeChecks(deps: DeclaredDepsShape): SmokeCheck[] {
   });
 
   return checks;
+}
+
+export const MAX_OTHER_CHECK_FAILURES = 10;
+
+export function otherCheckFailures(
+  reports: readonly (
+    | Pick<VerifyEnvironmentReport, 'id' | 'label' | 'passed' | 'exitCode' | 'timedOut'>
+    | Pick<ComposedLspReport, 'server' | 'passed' | 'skipped'>
+  )[],
+  limit = MAX_OTHER_CHECK_FAILURES,
+): string {
+  const failed = reports.filter((r) => !r.passed && !('id' in r && r.id === 'php-modules'));
+  if (!failed.length) return '';
+  const lines = failed
+    .slice(0, limit)
+    .map((r) =>
+      'server' in r
+        ? `LSP ${r.server} (skipped=${r.skipped})`
+        : `${r.label} (exit ${r.exitCode}, timedOut=${r.timedOut})`,
+    );
+  if (failed.length > limit) lines.push(`and ${failed.length - limit} more`);
+  return '\nOther failed checks\n- ' + lines.join('\n- ');
 }
 
 export function createVerifyEnvironmentStep(
@@ -267,6 +300,47 @@ export function createVerifyEnvironmentStep(
       const selected = Array.isArray(raw) ? (raw as string[]) : [];
       const selectedSet = new Set(selected);
       const reports: VerifyEnvironmentReport[] = [];
+      // Finish the remaining smoke and composed probes before failing the step.
+      let moduleFailure: string | undefined;
+
+      const image = composed ? environmentImage!.imageId! : args.detected.imageRef;
+      async function runCheck(check: SmokeCheck, requiredModule?: string) {
+        const result = await runner.run({ image, cmd: check.cmd, signal: ctx.signal });
+        const succeeded = result.exitCode === 0 && !result.timedOut && !result.error;
+        const passed =
+          succeeded &&
+          (!requiredModule ||
+            result.stdout.split('\n').some((line) => line.trim().toLowerCase() === requiredModule));
+        if (requiredModule && !passed) {
+          const diagnosis = succeeded
+            ? `Required PHP module ${requiredModule} is missing.`
+            : `Could not verify required PHP module ${requiredModule}. ` +
+              `If Docker failed or timed out, retry Verify environment (04); if PHP itself is missing, ` +
+              `the image also needs the php<version>-cli package.`;
+          moduleFailure =
+            `${diagnosis} On a failed task, use Retry on Generate Dockerfile (02): it adds the driver to a generated apt install line. ` +
+            `For any other Dockerfile, add the driver package in that step's form before rebuilding. ` +
+            `php -m (exit ${result.exitCode}, timedOut=${result.timedOut}` +
+            `${result.error ? `, error=${safeErrorMessage(result.error)}` : ''}), stderr: ${result.stderr.slice(-500) || '(empty)'}`;
+        }
+        reports.push({
+          id: check.id,
+          label: check.label,
+          cmd: check.cmd,
+          exitCode: result.exitCode,
+          stdout: result.stdout.slice(0, 2000),
+          stderr: result.stderr.slice(0, 2000),
+          durationMs: result.durationMs,
+          timedOut: result.timedOut,
+          passed,
+          error: result.error,
+        });
+        ctx.logger.info(
+          { checkId: check.id, passed, exitCode: result.exitCode },
+          'smoke check complete',
+        );
+        return passed;
+      }
 
       for (const check of args.detected.checks) {
         if (!selectedSet.has(check.id)) {
@@ -277,32 +351,36 @@ export function createVerifyEnvironmentStep(
               stdout: '',
               stderr: '',
               durationMs: 0,
+              timedOut: false,
               passed: false,
               error: 'Check was not selected',
             });
           continue;
         }
-        const result = await runner.run({
-          image: composed ? environmentImage!.imageId! : args.detected.imageRef,
-          cmd: check.cmd,
-          signal: ctx.signal,
-        });
-        const passed = result.exitCode === 0;
-        reports.push({
-          id: check.id,
-          label: check.label,
-          cmd: check.cmd,
-          exitCode: result.exitCode,
-          stdout: result.stdout.slice(0, 2000),
-          stderr: result.stderr.slice(0, 2000),
-          durationMs: result.durationMs,
-          passed,
-          error: result.error,
-        });
-        ctx.logger.info(
-          { checkId: check.id, passed, exitCode: result.exitCode },
-          'smoke check complete',
-        );
+        await runCheck(check);
+        let requiredModule = check.requiredPhpModule;
+        // Forms parked before the module probe saved only the PHP version check.
+        if (check.id === 'php' && requiredModule === undefined) {
+          const template = await ctx.db.query.envTemplates.findFirst({
+            where: eq(schema.envTemplates.id, args.detected.envTemplateId),
+            columns: { declaredDeps: true },
+          });
+          const deps = (template?.declaredDeps ?? {}) as DeclaredDepsShape;
+          if (deps.containerTool !== 'ddev')
+            requiredModule = phpDatabaseDriver(deps.database?.kind)?.module;
+        }
+        // Probe the module even when the version check failed: a declared database without a
+        // working PHP cannot have its driver, and the step must fail rather than end done.
+        if (requiredModule) {
+          await runCheck(
+            {
+              id: 'php-modules',
+              label: `PHP module ${requiredModule}`,
+              cmd: ['php', '-m'],
+            },
+            requiredModule,
+          );
+        }
       }
 
       if (composed) {
@@ -349,8 +427,8 @@ export function createVerifyEnvironmentStep(
               lspReports.push(
                 await probeComposedServer(runner, identity.imageId, selected.server, ctx.signal),
               );
+            // Every unselected check has a failed report. PHP can produce two reports.
             const verified =
-              reports.length === args.detected.checks.length &&
               reports.every((r) => r.passed) &&
               lspReports.length === identity.selection.length &&
               lspReports.every((r) => r.passed && !r.skipped);
@@ -373,6 +451,7 @@ export function createVerifyEnvironmentStep(
         );
         if (!evidence) throw new Error('No composed environment decision for verification');
         const all = [...reports, ...evidence.entries.flatMap((e) => e.reports)];
+        if (moduleFailure) throw new ToolOutputError(moduleFailure + otherCheckFailures(all));
         return {
           envTemplateId: args.detected.envTemplateId,
           passed: all.filter((r) => r.passed).length,
@@ -404,6 +483,7 @@ export function createVerifyEnvironmentStep(
             : {}),
         };
       }
+      if (moduleFailure) throw new ToolOutputError(moduleFailure + otherCheckFailures(reports));
       const passed = reports.filter((r) => r.passed).length;
       const failed = reports.length - passed;
       if (failed === 0 && reports.length > 0) {

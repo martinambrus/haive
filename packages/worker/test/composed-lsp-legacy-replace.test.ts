@@ -721,6 +721,20 @@ it('locked replacement re-reads provider capability after a provider rename', as
 });
 
 describe('step 01 Retry and the contract-2 image tag', () => {
+  it.each([1, 2])('keeps a shared contract %s image ready on identical input', async (contract) => {
+    const deps = { ...(await applyNew({})), [KEY]: contract };
+    const r = makeRun({ share: 'completed' }, deps);
+    r.fake.patch(schema.envTemplates, TEMPLATE, {
+      dockerfileHash: 'kept-hash',
+      imageTag: 'haive-env:kept',
+      builtImageId: 'sha256:kept',
+    });
+    const before = structuredClone(source(r));
+    expect(await r.apply()).toMatchObject({ envTemplateId: TEMPLATE });
+    expect(source(r)).toEqual(before);
+    expect(templates(r)).toHaveLength(1);
+  });
+
   it.each([1, 2])(
     're-declaration invalidates contract %s without changing its default tag',
     async (contract) => {

@@ -542,6 +542,78 @@ describe('composed LSP identity and readiness', () => {
 });
 
 describe('per-run final checks and retained ownership', () => {
+  async function phpFixture() {
+    const f = fixture();
+    await f.write(schema.envTemplates, ids.env, {
+      declaredDeps: {
+        ...(f.f.rows(schema.envTemplates)[0]!.declaredDeps as object),
+        runtimes: ['php'],
+        database: { kind: 'sqlite' },
+      },
+    });
+    return f;
+  }
+
+  it.each(['bootstrap', 'final'] as const)(
+    'fails contract 2 %s after all probes when the PDO module is missing',
+    async (phase) => {
+      const f = await phpFixture();
+      const taskStepId = phase === 'bootstrap' ? ids.bootstrap : ids.verify;
+      await f.write(schema.taskSteps, taskStepId, { status: 'running', rerunGeneration: 0 });
+      const ctx = { ...f.ctx, taskStepId };
+      const step = createVerifyEnvironmentStep(f.runner, phase);
+      const result = step.apply(ctx, {
+        detected: await step.detect!(ctx),
+        formValues: { selectedChecks: ['php', 'bash'] },
+        iteration: 0,
+        previousIterations: [],
+      });
+      await expect(result).rejects.toThrow(/pdo_sqlite.*Retry.*Generate Dockerfile.*php -m/);
+      expect(f.run.mock.calls.map(([opts]) => opts.cmd[0])).toEqual(['php', 'php', 'bash', 'node']);
+      const refs = parseImageReferences(f.f.rows(schema.tasks)[0]!.metadata);
+      expect(refs.entries[0]?.effective).toBeFalsy();
+    },
+  );
+
+  it('names failed smoke and composed LSP checks after the missing driver diagnosis', async () => {
+    const f = await phpFixture();
+    f.run
+      .mockResolvedValueOnce(success)
+      .mockResolvedValueOnce(success)
+      .mockResolvedValueOnce({ ...success, exitCode: 124, timedOut: true })
+      .mockResolvedValueOnce({ ...probeResult(), exitCode: 1 });
+    const step = createVerifyComposedLspStep(f.runner);
+    const result = step.apply(f.ctx, {
+      detected: await step.detect!(f.ctx),
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+    });
+    await expect(result).rejects.toThrow('Required PHP module pdo_sqlite is missing');
+    await expect(result).rejects.toThrow('Shell (exit 124, timedOut=true)');
+    await expect(result).rejects.toThrow('LSP gopls (skipped=false)');
+  });
+
+  it('includes the PHP module report in a verified final verification', async () => {
+    const f = await phpFixture();
+    f.run
+      .mockResolvedValueOnce(success)
+      .mockResolvedValueOnce({ ...success, stdout: 'pdo_sqlite' });
+    const step = createVerifyComposedLspStep(f.runner);
+    const result = await step.apply(f.ctx, {
+      detected: await step.detect!(f.ctx),
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+    });
+    expect(result.environmentReports?.map((r) => r.cmd)).toEqual([
+      ['php', '--version'],
+      ['php', '-m'],
+      ['bash', '-c', 'echo ok'],
+    ]);
+    expect(result.composedLsp?.entries[0]?.outcome).toBe('verified');
+  });
+
   it('checks the exact composed ID as node without overriding the image PATH and rewrites the full current entry', async () => {
     const f = fixture();
     await f.write(schema.envTemplates, ids.env, {

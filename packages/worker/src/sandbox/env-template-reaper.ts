@@ -1,14 +1,11 @@
 import { toolFailureDetails } from '../tool-output-error.js';
-import { and, eq, inArray, isNotNull, notInArray } from 'drizzle-orm';
+import { eq, inArray, isNotNull } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
+import { pinsEnvTemplateAtBoot } from '../step-engine/steps/env-replicate/_shared.js';
 import { defaultDockerRunner, type DockerRunner } from './docker-runner.js';
 
-// Tasks in these states no longer need their env template.
-const TERMINAL_STATUSES = ['completed', 'failed', 'cancelled'] as const;
-// Template states that never produced a reusable image. 'ready' is the
-// dockerfile-hash reuse cache and is NEVER reaped here — only repo-delete GCs a
-// ready template (handleCleanupRepoResources).
+// Leave the 'ready' Dockerfile hash cache intact, even for unlinked rows.
 const REAPABLE_STATUSES = ['pending', 'building', 'failed'] as const;
 
 export interface EnvTemplateCandidate {
@@ -16,9 +13,7 @@ export interface EnvTemplateCandidate {
   imageRef: string | null;
 }
 
-/** Pure: of the never-ready candidate templates, the orphans are those that no
- *  LIVE task references. Split out so the selection is unit-testable without a db
- *  or docker. */
+/** Select non-ready templates with no task that pins them at boot. */
 export function selectOrphanEnvTemplates(
   candidates: EnvTemplateCandidate[],
   liveTemplateIds: ReadonlySet<string>,
@@ -26,13 +21,10 @@ export function selectOrphanEnvTemplates(
   return candidates.filter((c) => !liveTemplateIds.has(c.id));
 }
 
-/** Reap env_templates that never reached 'ready' AND have no live task — the
- *  leftovers from a task that ended before its image built, or a crash mid-build.
- *  Removes the stale image (by tag, else built-image id) best-effort — but never an
- *  image a 'ready' template still references — then deletes the row. The 'ready'
- *  reuse cache is left intact. Runs at worker boot as a backstop; the relink path
- *  (02-generate-dockerfile deletes its own superseded row) and cancel teardown
- *  already cover their cases. Returns the number reaped. */
+/** At boot, reap non-ready templates that are unlinked or linked only by
+ *  completed or cancelled tasks. Failed tasks keep their templates for Retry.
+ *  Remove each image best-effort (by tag, else by id) unless a ready template
+ *  uses it, then delete the row. Return the number of rows reaped. */
 export async function reapOrphanEnvTemplates(
   db: Database,
   runner: DockerRunner = defaultDockerRunner,
@@ -47,20 +39,16 @@ export async function reapOrphanEnvTemplates(
     .where(inArray(schema.envTemplates.status, [...REAPABLE_STATUSES]));
   if (candidates.length === 0) return 0;
 
-  // Template ids referenced by a still-live task — keep those (a running
-  // env-replicate prelude is mid-build).
-  const liveRefs = await db
-    .select({ envTemplateId: schema.tasks.envTemplateId })
+  // Retry resumes at the failed step, which can still need a template that never built.
+  const refs = await db
+    .select({ envTemplateId: schema.tasks.envTemplateId, status: schema.tasks.status })
     .from(schema.tasks)
-    .where(
-      and(
-        isNotNull(schema.tasks.envTemplateId),
-        notInArray(schema.tasks.status, [...TERMINAL_STATUSES]),
-      ),
-    );
-  const liveTemplateIds = new Set(
-    liveRefs.map((r) => r.envTemplateId).filter((x): x is string => x !== null),
-  );
+    .where(isNotNull(schema.tasks.envTemplateId));
+  const liveTemplateIds = new Set<string>();
+  for (const ref of refs) {
+    if (ref.envTemplateId && pinsEnvTemplateAtBoot(ref.status))
+      liveTemplateIds.add(ref.envTemplateId);
+  }
 
   // Image refs a 'ready' template still uses — never remove these even if an
   // orphan row happens to point at the same image.

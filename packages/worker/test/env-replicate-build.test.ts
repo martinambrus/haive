@@ -9,17 +9,38 @@ import { createBuildImageStep } from '../src/step-engine/steps/env-replicate/03-
 import {
   buildSmokeChecks,
   createVerifyEnvironmentStep,
+  MAX_OTHER_CHECK_FAILURES,
+  otherCheckFailures,
   type SmokeCheck,
 } from '../src/step-engine/steps/env-replicate/04-verify-environment.js';
-import type { DockerBuildOpts, DockerRunner } from '../src/sandbox/docker-runner.js';
+import type {
+  DockerBuildOpts,
+  DockerRunner,
+  DockerRunResult,
+} from '../src/sandbox/docker-runner.js';
 import { fakeDockerRunner } from './fake-docker-runner.js';
 
-function makeStubCtx(): { ctx: StepContext; updates: Record<string, unknown>[] } {
+const envTemplateId = '33333333-3333-4333-8333-333333333333';
+
+function makeStubCtx(declaredDeps: Record<string, unknown> = {}): {
+  ctx: StepContext;
+  updates: Record<string, unknown>[];
+} {
   const updates: Record<string, unknown>[] = [];
-  const fake = createFakeDb({ tasks: schema.tasks, taskSteps: schema.taskSteps });
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    envTemplates: schema.envTemplates,
+  });
+  fake.insert(schema.envTemplates, {
+    id: '44444444-4444-4444-8444-444444444444',
+    declaredDeps: { database: { kind: 'postgres' } },
+  });
+  fake.insert(schema.envTemplates, { id: envTemplateId, declaredDeps });
   fake.insert(schema.tasks, { id: '11111111-2222-3333-4444-555555555555', status: 'running' });
   fake.insert(schema.taskSteps, { id: '22222222-2222-4222-8222-222222222222', status: 'running' });
   const db = {
+    query: fake.db.query,
     transaction: fake.db.transaction.bind(fake.db),
     update: () => ({
       set: (values: Record<string, unknown>) => ({
@@ -381,6 +402,199 @@ describe('buildSmokeChecks', () => {
   });
 });
 
+describe('PHP database verification', () => {
+  function verify(
+    kind: string,
+    modules: string,
+    {
+      listingResult = {},
+      versionExit = 0,
+      declaredDeps = {},
+    }: {
+      listingResult?: Partial<DockerRunResult>;
+      versionExit?: number;
+      declaredDeps?: Record<string, unknown>;
+    } = {},
+  ) {
+    const { ctx, updates } = makeStubCtx(declaredDeps);
+    const calls: string[][] = [];
+    const step = createVerifyEnvironmentStep(
+      fakeDockerRunner({
+        run: async ({ cmd }) => {
+          calls.push(cmd);
+          const listing = cmd[1] === '-m';
+          return {
+            exitCode: cmd[1] === '--version' ? versionExit : 0,
+            stdout: listing ? modules : 'PHP 8.3',
+            stderr: '',
+            timedOut: false,
+            durationMs: 1,
+            ...(listing ? listingResult : {}),
+          };
+        },
+      }),
+    );
+    const checks = buildSmokeChecks({ runtimes: ['php'], database: { kind } });
+    const result = step.apply(ctx, {
+      iteration: 0,
+      previousIterations: [],
+      detected: { envTemplateId, imageRef: 'image', checks },
+      formValues: { selectedChecks: ['php', 'bash'] },
+    });
+    return { calls, updates, result };
+  }
+
+  it.each([
+    ['mysql', 'pdo_mysql'],
+    ['mariadb', 'pdo_mysql'],
+    ['postgres', 'pdo_pgsql'],
+    ['sqlite', 'pdo_sqlite'],
+  ])('requires the exact PDO module for %s when PHP is selected', async (kind, driver) => {
+    const missing = verify(kind, `PDO\n${driver}_extra\n`);
+    await expect(missing.result).rejects.toThrow(driver);
+    await expect(missing.result).rejects.toThrow(
+      /Retry on Generate Dockerfile \(02\): it adds the driver to a generated apt install line/,
+    );
+    await expect(missing.result).rejects.not.toThrow('Could not verify');
+    expect(missing.calls).toEqual([
+      ['php', '--version'],
+      ['php', '-m'],
+      ['bash', '-c', 'echo ok'],
+    ]);
+    expect(missing.updates).toEqual([]);
+
+    const present = verify(kind, `[PHP Modules]\r\nPDO\r\n${driver.toUpperCase()}\r\n`);
+    await expect(present.result).resolves.toMatchObject({
+      failed: 0,
+      reports: [
+        { cmd: ['php', '--version'] },
+        { cmd: ['php', '-m'], exitCode: 0, passed: true },
+        { id: 'bash' },
+      ],
+    });
+  });
+
+  it.each([
+    { exitCode: 1, stderr: 'listing failed', timedOut: false },
+    { exitCode: null, stderr: 'partial listing', timedOut: true, error: 'deadline' },
+  ])(
+    'fails after the remaining checks even if a failed listing printed the driver: %j',
+    async (failure) => {
+      const { result, updates, calls } = verify('sqlite', 'pdo_sqlite', {
+        listingResult: {
+          ...failure,
+          stderr: 'discarded prefix' + 'x'.repeat(2100) + failure.stderr,
+        },
+      });
+      await expect(result).rejects.toThrow('pdo_sqlite');
+      const error = await result.catch((err: Error) => err);
+      expect(error).toMatchObject({
+        message: expect.stringContaining(
+          `php -m (exit ${failure.exitCode}, timedOut=${failure.timedOut}`,
+        ),
+      });
+      if ('error' in failure && failure.error) {
+        await expect(result).rejects.toThrow(`error=${failure.error}`);
+      }
+      await expect(result).rejects.toThrow(failure.stderr);
+      await expect(result).rejects.not.toThrow('discarded prefix');
+      expect(serializeError(error)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
+      expect(calls.at(-1)).toEqual(['bash', '-c', 'echo ok']);
+      expect(updates).toEqual([]);
+    },
+  );
+
+  it('caps the additional failures across smoke and composed reports', () => {
+    expect(MAX_OTHER_CHECK_FAILURES).toBe(10);
+    const smoke = { id: 'node', label: 'Node.js', passed: false, exitCode: null, timedOut: true };
+    const lsp = { server: 'gopls', passed: false, skipped: true };
+    expect(
+      otherCheckFailures([
+        { ...smoke, id: 'php-modules' },
+        { ...smoke, passed: true },
+      ]),
+    ).toBe('');
+    const summary = otherCheckFailures([smoke, lsp, { ...lsp, server: 'vtsls' }], 1);
+    expect(summary).toContain('Node.js (exit null, timedOut=true)');
+    expect(summary).toContain('and 2 more');
+    expect(summary).not.toMatch(/gopls|vtsls/);
+  });
+
+  it('names a failing Node check after the missing driver diagnosis', async () => {
+    const { ctx } = makeStubCtx();
+    const step = createVerifyEnvironmentStep(
+      fakeDockerRunner({
+        run: async ({ cmd }) => ({
+          exitCode: cmd[0] === 'node' ? 17 : 0,
+          stdout: '',
+          stderr: cmd[0] === 'node' ? 'private output' : '',
+          timedOut: false,
+          durationMs: 1,
+        }),
+      }),
+    );
+    const checks = buildSmokeChecks({ runtimes: ['node', 'php'], database: { kind: 'sqlite' } });
+    const result = step.apply(ctx, {
+      iteration: 0,
+      previousIterations: [],
+      detected: { envTemplateId, imageRef: 'image', checks },
+      formValues: { selectedChecks: checks.map((c) => c.id) },
+    });
+    await expect(result).rejects.toThrow(
+      /^Required PHP module pdo_sqlite is missing[\s\S]*Node\.js \(exit 17, timedOut=false\)/,
+    );
+    await expect(result).rejects.not.toThrow(/private output|Shell|PHP module pdo_sqlite \(exit/);
+  });
+
+  it('fails a declared database when PHP itself is absent', async () => {
+    const { result, calls } = verify('mysql', '', {
+      listingResult: { exitCode: 127 },
+      versionExit: 127,
+    });
+    await expect(result).rejects.toThrow('Could not verify required PHP module pdo_mysql');
+    await expect(result).rejects.toThrow('php<version>-cli');
+    await expect(result).rejects.toThrow('retry Verify environment (04)');
+    expect(calls).toEqual([
+      ['php', '--version'],
+      ['php', '-m'],
+      ['bash', '-c', 'echo ok'],
+    ]);
+  });
+
+  it('checks the current template driver for a parked PHP check without a module', async () => {
+    const { calls, result, updates } = verify('none', 'PDO', {
+      declaredDeps: { runtimes: ['php'], database: { kind: 'mysql' } },
+    });
+    await expect(result).rejects.toThrow('Required PHP module pdo_mysql is missing');
+    expect(calls).toContainEqual(['php', '-m']);
+    expect(updates).toEqual([]);
+  });
+
+  it('leaves a parked PHP check without a module alone for DDEV', async () => {
+    const { calls, result } = verify('none', '', {
+      declaredDeps: { containerTool: 'ddev', database: { kind: 'mysql' } },
+    });
+    await expect(result).resolves.toMatchObject({ failed: 0 });
+    expect(calls).not.toContainEqual(['php', '-m']);
+  });
+
+  it('keeps the detected module when the template declares a different driver', async () => {
+    const { result } = verify('sqlite', 'pdo_sqlite', {
+      declaredDeps: { database: { kind: 'mysql' } },
+    });
+    await expect(result).resolves.toMatchObject({ failed: 0 });
+  });
+
+  it('needs only the PHP version when no database is declared', async () => {
+    const { calls, result } = verify('none', '');
+    await expect(result).resolves.toMatchObject({ failed: 0 });
+    expect(calls).toEqual([
+      ['php', '--version'],
+      ['bash', '-c', 'echo ok'],
+    ]);
+  });
+});
+
 describe('createVerifyEnvironmentStep.apply', () => {
   it('runs each selected check and splits into passed and failed', async () => {
     const calls: string[] = [];
@@ -411,7 +625,7 @@ describe('createVerifyEnvironmentStep.apply', () => {
       iteration: 0,
       previousIterations: [],
       detected: {
-        envTemplateId: 'env-9',
+        envTemplateId,
         imageRef: 'haive-env-foo:latest',
         checks,
       },

@@ -1225,15 +1225,15 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
     // declaredDeps (01c-ddev-env, 01a-app-boot, 01d-browser-access, the browserTesting
     // 09-gate-2 derives) would switch under them with no event, and the status/hash
     // reset below would force each of them to rebuild. Fork instead: this task takes a
-    // row of its own and the sharers keep theirs. An UNCHANGED re-declaration still
-    // writes in place, because it redefines nothing. 02 then merges the fork straight
+    // row of its own and the sharers keep theirs. 02 then merges the fork straight
     // back onto a matching row when one exists, so forking cannot multiply rows for one
     // environment — only separate rows for environments that genuinely differ.
-    const sharedWith =
-      existing && staleDockerfile
-        ? await liveTasksSharingEnvTemplate(ctx.db, existing.id, ctx.taskId)
-        : [];
+    const sharedWith = existing
+      ? await liveTasksSharingEnvTemplate(ctx.db, existing.id, ctx.taskId)
+      : [];
     if (existing && sharedWith.length > 0) {
+      // Even an identical update would clear the other tasks' ready status, hash and tag.
+      if (!staleDockerfile) return { envTemplateId: existing.id, baseImage };
       ctx.logger.info(
         { envTemplateId: existing.id, sharedWith, baseImage, templateName },
         'declared deps changed on a shared env template; forking a row for this task',
