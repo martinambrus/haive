@@ -86,7 +86,8 @@ interface CliStreamViewerProps {
    *  QUEUED — enqueued, no slot yet — which is the one state where silence proves nothing: the
    *  CLI has not been launched, so there is nothing to be stalled. Gated on this column and not
    *  on any message, exactly as invocationBanner (lib/step-banners) splits queued from running.
-   *  Undefined when the caller has no row to read; the health badge then behaves as before. */
+   *  Undefined when the caller has no row to read; the health badge then behaves as before.
+   *  It also gates the steer box, which is shown only once this is set. */
   startedAt?: string | null;
 }
 

@@ -2042,8 +2042,9 @@ function isActiveInvocation(inv: { endedAt: Date | null; supersededAt: Date | nu
 
 /** Mid-run steering: deliver a user nudge to the active steerable CLI invocation
  *  (published to its steer channel; the worker writes it to the CLI's stdin as
- *  an NDJSON user-message, applied at the next tool-call boundary) AND persist it
- *  as a `steering.nudge` task_event so KB mining learns from the course-correction. */
+ *  an NDJSON user-message, applied at the next tool-call boundary). The worker, not
+ *  this route, records the `steering.nudge` task_event once the steer is written, so
+ *  KB mining learns from the course-correction and a dropped steer is not counted. */
 taskRoutes.post('/:id/steer-active-cli', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');

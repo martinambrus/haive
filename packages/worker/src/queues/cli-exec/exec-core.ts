@@ -902,8 +902,8 @@ export async function executeCliSpec(
                 tracker.recordWritten(s);
                 echo(s);
                 if (taskId && !s.system) {
-                  void recordSteeringNudge(taskId, invocationId, s.text).catch(() => {
-                    log.warn({ taskId, invocationId }, 'could not record steering nudge');
+                  void recordSteeringNudge(taskId, invocationId, s.text).catch((err) => {
+                    log.warn({ err, taskId, invocationId }, 'could not record steering nudge');
                   });
                 }
               },
