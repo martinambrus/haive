@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { fencedLines } from '@haive/shared/markdown-fences';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { collapseToLine } from '@haive/shared';
@@ -2569,6 +2570,22 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       );
     };
 
+    // Both destinations store text. Replacement decoding would lose the source bytes
+    // as soon as the move removed the original, including from the recovery journal.
+    const readMoveSource = async (relPath: string) => {
+      const file = await readFileNoFollow(ctx.repoPath, `${KB_DIR}/${relPath}`, { strict: true });
+      if (!file || file.truncated || file.data.length !== file.size)
+        throw new Error('Incomplete KB page read');
+      if (!isUtf8(file.data)) {
+        handledSrc.add(relPath);
+        notes.push(
+          `Haive did not move ${codeLine(relPath)} because it is not valid UTF-8. The original remains in place.`,
+        );
+        return null;
+      }
+      return file.data.toString('utf8');
+    };
+
     // 1b. Placements: move the (accurate) existing file verbatim to its slot, OR
     //     re-route a now-global file to the cross-repo KB and delete it locally.
     for (const p of placements) {
@@ -2590,8 +2607,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         // otherwise keep it local (fall through to the re-place branch below).
         let content: string;
         try {
-          const routed = await readTextNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
-          if (routed === null) throw new Error('unreadable, or reached through a link');
+          const routed = await readMoveSource(src.relPath);
+          if (routed === null) continue;
           content = routed;
         } catch (err) {
           ctx.logger.warn(
@@ -2702,8 +2719,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         continue;
       }
       try {
-        const content = await readTextNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
-        if (content === null) throw new Error('unreadable, or reached through a link');
+        const content = await readMoveSource(src.relPath);
+        if (content === null) continue;
         const destPath = path.join(kbDir, dest);
         // Written first, deleted second — the ordering the comment above this loop exists for: a
         // failed write must leave the one surviving copy of that knowledge where it is.

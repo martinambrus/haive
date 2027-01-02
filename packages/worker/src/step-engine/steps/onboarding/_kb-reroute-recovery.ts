@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
@@ -64,6 +65,7 @@ export async function restoreKbReroutes(
   if (saved !== undefined) {
     try {
       if (saved?.truncated) throw new RangeError('KB recovery journal exceeds its bound');
+      if (saved && !isUtf8(saved.data)) throw new Error('Invalid UTF-8 in KB recovery journal');
       const parsed =
         saved === null ? state : recoverySchema.parse(JSON.parse(saved.data.toString('utf8')));
       // Validate everything before restoring anything. Absence returns null, never ENOENT.
@@ -124,7 +126,7 @@ export async function restoreKbReroutes(
     const here = await readFileNoFollow(repoPath, `${KB_DIR}/${file.path}`, {
       maxBytes: Buffer.byteLength(file.body) + 1,
     });
-    return here !== null && !here.truncated && here.data.toString('utf8') === file.body;
+    return here !== null && !here.truncated && here.data.equals(Buffer.from(file.body));
   };
   try {
     for (const file of journalUsable ? state.files : []) {

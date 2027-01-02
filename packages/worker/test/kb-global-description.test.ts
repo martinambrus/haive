@@ -102,6 +102,28 @@ describe('08 global entries and descriptions', () => {
   const failure = Object.assign(new Error('private storage path'), { code: 'EIO' });
   const local = entry({ id: 'local', category: 'general', scope: 'local' });
 
+  it.each([false, true])('refuses a lossy Latin-1 move (global: %s)', async (global) => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const original = Buffer.from('# Café\n', 'latin1');
+    await writeFile(path.join(kb, 'old.md'), original);
+    const out = await apply(
+      {
+        placements: [
+          { path: 'old.md', canonical: 'ARCHITECTURE', scope: global ? 'global' : 'local' },
+        ],
+      },
+      { rerouteGlobal: global ? ['old.md'] : [] },
+    );
+    expect.soft(h.promote).not.toHaveBeenCalled();
+    expect.soft(out.removedPaths).toBeUndefined();
+    expect.soft(out.degradedNote).toMatch(/old\.md.*UTF-8/);
+    expect(await readFile(path.join(kb, 'old.md'))).toEqual(original);
+    await expect(readFile(path.join(kb, 'ARCHITECTURE.md'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
   it('keeps an unticked page when an earlier placement targets it', async () => {
     const kb = path.join(repo, '.haive-data/knowledge_base');
     await mkdir(kb, { recursive: true });
@@ -820,8 +842,8 @@ describe('08 global entries and descriptions', () => {
       } else if (reason === 'null promotion') {
         h.promote.mockResolvedValueOnce(null);
       } else {
-        const read = fsSafe.readTextNoFollow;
-        vi.spyOn(fsSafe, 'readTextNoFollow').mockImplementation(async (anchor, rel, opts) =>
+        const read = fsSafe.readFileNoFollow;
+        vi.spyOn(fsSafe, 'readFileNoFollow').mockImplementation(async (anchor, rel, opts) =>
           rel === '.haive-data/knowledge_base/CODING_STANDARDS.md' ? null : read(anchor, rel, opts),
         );
       }
