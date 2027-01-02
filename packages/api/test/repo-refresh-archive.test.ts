@@ -113,6 +113,7 @@ beforeEach(async () => {
     repositories: schema.repositories,
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
+    projectStateOutbox: schema.projectStateOutbox,
   });
   fake.insert(schema.repositories, {
     id: REPO,
