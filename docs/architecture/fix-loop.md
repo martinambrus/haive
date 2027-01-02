@@ -552,6 +552,46 @@ outside that guard, so a refusal or a failed lock query behaves as any stale wri
 refusal stops scoring, and any other error is logged and the task completes unscored (the completion is epoch-fenced). Both event types are hidden from Activity and returned by the events API only with `?type=`. The 08b, 07b and 08a fixers ask
 for a root cause but record no attempt yet (`self-improvement-memory-lessons.md` P1 scope).
 
+## Flaky tests
+
+After a test failure, 08 and each 08b runner group allow at most one rerun before any
+repair. Vitest and Playwright use `--last-failed`, pytest uses node IDs, PHPUnit uses
+`--filter` and Jest uses a file and an anchored name filter for a single failing suite.
+An opaque command, unsupported filter or incomplete set of IDs (at most 50, each up to
+512 characters) leaves the failure in place and records why. A successful exit must also
+report as many passes as there were failures. Only then does the slot count as passed
+and skip repair. Other failed checks still route normally.
+
+A flaky result requires the named failures to account for the whole failure on the same
+tree. The worker compares complete validation snapshots taken before the first run and
+before the rerun. A changed or unreadable tree, a snapshot write, an early stop, a
+timeout or signal, another failure such as a coverage or teardown error, or unconfirmed
+`--last-failed` support makes the result `inconclusive` without a rerun. A rerun counts
+as `failed` only when its summary reports a failed test. An empty or unconfirmed rerun
+is `inconclusive` too. Gate 2 shows the reason, and the original failure still goes
+through normal repair and counts against the fix budget.
+
+The worker returns `inconclusive` when it cannot confirm the run or its filter. Skipped
+Vitest tests leave the totals short, just as an early stop can. With Playwright behind
+pnpm links, the safe file reader refuses to follow the links to check the installed
+version. DDEV keeps only the last 8,000 characters, so longer output can lose the Vitest
+version banner. PHPUnit errors exit 2, outside the accepted assertion failure exit of 1.
+Test order and shared state are a blind spot. Rerunning only the failures leaves out
+earlier tests that may have set up the failure. A pass in isolation can therefore be
+labelled `flaky` even though the cause remains inconclusive.
+
+The step stores `testReruns` with the classification and, for an attempted rerun, IDs,
+elapsed milliseconds and both output excerpts. Gate 2 shows evidence from the latest
+12 completed 08 and 08b rows of the selected producers, including earlier rounds.
+The 08b fixer sees up to five distinct
+flaky names, 80 characters each, fenced as repository data. The worker reads the latest
+50 completed checks from the preceding 25 tasks in that repository within 30 days.
+
+Fixers must report an unresolved cause with evidence and never hide failures with skips,
+fixed waits, retries or repeated runs. A deletion requires a written reason. Gate 2 shows
+it in the tester notes or the fix attempt's change description. Across completed 08b rounds,
+the gate keeps the newest whole notes within 6,000 characters and counts those omitted.
+
 ## Test edits during a repair
 
 The implementation fix prompt, 08b's fix passes and the DAG fix coder share

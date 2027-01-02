@@ -203,6 +203,27 @@ describe('buildVerificationStamp', () => {
     expect(parseVerificationStamp(stamp)).toEqual(stamp);
   });
 
+  it.each([true, false])('stamps only flaky passes as partial evidence (passed=%s)', (passed) => {
+    const testReruns = [{ classification: 'flaky' }];
+    const stamp = build({
+      verify: source('08-phase-5-verify', {
+        test: { ran: true, passed: true },
+        lint: { ran: true, passed: true },
+        testReruns,
+      }),
+      testManagement: source('08b-test-management', {
+        action: 'manage',
+        testsPassed: passed,
+        testReruns: passed ? testReruns : [...testReruns, { classification: 'failed' }],
+      }),
+    });
+    expect(stamp.checks).toMatchObject({
+      tests: 'not_run',
+      lint: 'passed',
+      test_management: passed ? 'not_run' : 'failed',
+    });
+  });
+
   it('refuses a stored value of another shape', () => {
     const stamp = build({});
     for (const value of [

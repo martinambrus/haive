@@ -55,6 +55,10 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const partial = (coverage: unknown): boolean =>
   partialCoverage(readCoverage(coverage as CoverageOutput | undefined));
 
+// A filtered rerun can pass for routing while proving only part of the change.
+const hasFlakyRerun = (o: Stored) =>
+  list(o.testReruns).some((rerun) => record(rerun).classification === 'flaky');
+
 function slotResults(
   o: Stored,
   detect: Stored = {},
@@ -67,6 +71,7 @@ function slotResults(
     const slot = record(o[name]);
     if (!ran(name))
       return offSlots.includes(name) || slot.note || detect[name] != null ? 'not_run' : 'none';
+    if (name === 'test' && slot.passed === true && hasFlakyRerun(o)) return 'not_run';
     return slot.passed === false ? 'failed' : slot.passed === true ? 'passed' : 'not_run';
   };
   const lint = [result('lint'), result('phpLint')];
@@ -95,7 +100,7 @@ function testManagementResult(o: Stored): VerificationResult {
   if (o.testsPassed === false) return 'failed';
   // A pass over a report the tester wrote unreadably does not cover the tests that
   // report may have added or changed, so it proves only part of the change.
-  if (o.incomplete === true) return 'not_run';
+  if (o.incomplete === true || hasFlakyRerun(o)) return 'not_run';
   return o.testsPassed === true ? 'passed' : 'not_run';
 }
 
@@ -219,6 +224,15 @@ function rowSource(
   };
 }
 
+// The role read keeps only the keys its contract declares, and `testReruns` is not one of them.
+function copyReruns(
+  source: CheckSource,
+  row: Awaited<ReturnType<typeof loadPreviousStepOutput>>,
+): void {
+  const reruns = record(row?.output).testReruns;
+  if (Array.isArray(reruns)) source.output.testReruns = reruns;
+}
+
 function rethrowStop(err: unknown): void {
   if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
 }
@@ -234,10 +248,16 @@ export async function loadVerificationStamp(
     if (verify) {
       const row = await loadPreviousStepOutput(ctx.db, ctx.taskId, verify.stepId, round);
       verify.detect = record(row?.detect);
+      copyReruns(verify, row);
     }
     const testManagement = roleSource(
       await readRole(ctx, CHECK_RESULT_ROLES.testManagement, round),
     );
+    if (testManagement)
+      copyReruns(
+        testManagement,
+        await loadPreviousStepOutput(ctx.db, ctx.taskId, testManagement.stepId, round),
+      );
     const validation = roleSource(await readRole(ctx, CHECK_RESULT_ROLES.validation, round));
     if (validation) {
       // The role read derives this flag from the row's iterations alone; the stored output counts too.

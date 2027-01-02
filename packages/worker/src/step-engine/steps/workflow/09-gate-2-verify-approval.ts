@@ -41,7 +41,8 @@ import {
   type ReviewerPersonaCheck,
 } from './_reviewer-persona-edits.js';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, lte } from 'drizzle-orm';
+import type { TestRerun } from './_test-rerun.js';
 import {
   ACCESS_FAILURE_REASON_MAX,
   bootFailureDetails,
@@ -184,7 +185,82 @@ interface LiteCheck {
   note?: string;
 }
 
+export const TESTER_NOTES_LIMIT = 6000;
+
+export function boundedTesterNotes(notes: string[], limit = TESTER_NOTES_LIMIT): string {
+  const separator = '\n\n';
+  let length = notes.reduce((n, note, i) => n + note.length + (i ? separator.length : 0), 0);
+  let omitted = 0;
+  let notice = '';
+  // Drop entire passes so a deletion reason cannot be mistaken for another pass's note.
+  while (length + notice.length > limit && omitted < notes.length) {
+    length -= notes[omitted++]!.length + separator.length;
+    notice = `(${omitted} earlier tester note${omitted === 1 ? '' : 's'} omitted)${separator}`;
+  }
+  return notice + notes.slice(omitted).join(separator);
+}
+
+// A fix for an unrelated check can replace the latest verify result. Keep
+// observations from earlier rounds of the same selected producers at the gate.
+async function testRerunRows(
+  ctx: StepContext,
+  producers: (string | undefined)[],
+): Promise<StatusSummaryItem[]> {
+  const sources = ['08-phase-5-verify', '08b-test-management'].filter((id) =>
+    producers.includes(id),
+  );
+  if (!sources.length) return [];
+  const step = schema.taskSteps;
+  const history = await ctx.db
+    .select({ stepId: step.stepId, round: step.round, output: step.output })
+    .from(step)
+    .where(
+      and(
+        eq(step.taskId, ctx.taskId),
+        inArray(step.stepId, sources),
+        eq(step.status, 'done'),
+        lte(step.round, ctx.round),
+      ),
+    )
+    .orderBy(desc(step.round), desc(step.stepId))
+    .limit(12);
+  const rows: StatusSummaryItem[] = [];
+  for (const entry of history) {
+    const results = (entry.output as { testReruns?: TestRerun[] } | null)?.testReruns;
+    for (const result of results ?? []) {
+      const skipped = !('ids' in result);
+      const flaky = result.classification === 'flaky';
+      const label = entry.stepId === '08b-test-management' ? 'Related tests' : 'Tests';
+      rows.push({
+        label: `${label} · round ${entry.round} rerun`,
+        status: flaky ? 'warn' : 'info',
+        statusLabel:
+          result.classification === 'not-rerun' ? 'NOT RERUN' : result.classification.toUpperCase(),
+        detail: skipped
+          ? result.reason
+          : [result.framework, result.durationMs + ' ms', result.reason]
+              .filter(Boolean)
+              .join(' · '),
+        ...(!skipped
+          ? {
+              body: [
+                codeBlock(result.ids.join('\n')),
+                'First run',
+                codeBlock(result.firstOutput || '(empty)'),
+                'Filtered rerun',
+                codeBlock(result.rerunOutput || '(empty)'),
+              ].join('\n\n'),
+              defaultOpen: false,
+            }
+          : {}),
+      });
+    }
+  }
+  return rows;
+}
+
 interface VerifyGateDetect {
+  testReruns?: StatusSummaryItem[];
   attemptsSummary?: ReturnType<typeof attemptsRow>;
   verificationFreshness?: VerificationFreshness[];
   /** Signals in enforce when the form was built, and which of them stood. Absent when none is. */
@@ -235,6 +311,7 @@ interface VerifyGateDetect {
   /** Phase 5b test management summary line (null when the step didn't run). */
   testManagement: {
     line: string;
+    testerNotes?: string;
     testsPassed: boolean | null;
     /** A missing report qualifies the file list independently of the run verdict. */
     incomplete?: true;
@@ -833,6 +910,10 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // Phase 5b test management: one summary line + escalation on failed runs.
     const phase5b = await readRole(ctx, CHECK_RESULT_ROLES.testManagement);
     const p5 = checkResultOutput(phase5b);
+    const testReruns = await testRerunRows(ctx, [
+      verifyResult.producer?.stepId,
+      phase5b.producer?.stepId,
+    ]);
     let testManagement: VerifyGateDetect['testManagement'] = null;
     if (p5?.action) {
       const counts = `created ${(p5.testsCreated ?? []).length}, updated ${(p5.testsUpdated ?? []).length}, deleted ${(p5.testsDeleted ?? []).length}`;
@@ -852,7 +933,44 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       const summary = incomplete
         ? `The test report could not be read. Some changed tests may have been missed. (${runState})`
         : `${counts}; ${runState}`;
+      // Deleting a case inside an updated file need not populate testsDeleted.
+      // Bound each pass before applying the shared budget across completed rounds.
+      const notes: string[] = [];
+      if (
+        'iterations' in phase5b &&
+        phase5b.producer.stepId === '08b-test-management' &&
+        phase5b.producer.status === 'done'
+      ) {
+        const round = phase5b.producer.round ?? ctx.round;
+        const step = schema.taskSteps;
+        const earlier =
+          round > 0
+            ? await ctx.db
+                .select({ round: step.round, iterations: step.iterations })
+                .from(step)
+                .where(
+                  and(
+                    eq(step.taskId, ctx.taskId),
+                    eq(step.stepId, phase5b.producer.stepId),
+                    eq(step.status, 'done'),
+                    lt(step.round, round),
+                  ),
+                )
+                .orderBy(asc(step.round))
+            : [];
+        for (const row of [...earlier, { round, iterations: phase5b.iterations }]) {
+          for (const [index, entry] of (row.iterations ?? []).entries()) {
+            const note = (entry as { applyOutput?: { notes?: unknown } } | null)?.applyOutput
+              ?.notes;
+            if (typeof note === 'string' && note.trim())
+              notes.push(
+                `Round ${row.round}, pass ${index}: ${excerptDiagnosis(note, 600, false)}`,
+              );
+          }
+        }
+      }
       testManagement = {
+        ...(notes.length ? { testerNotes: boundedTesterNotes(notes) } : {}),
         line: `Test management (${p5.action}): ${summary}`,
         testsPassed: p5.testsPassed ?? null,
         ...(incomplete ? { incomplete: true } : {}),
@@ -1191,6 +1309,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       ...(offSlots.length > 0 ? { offSlots } : {}),
       validation,
       testManagement,
+      ...(testReruns.length ? { testReruns } : {}),
       browser,
       codeReview,
       codeAudit,
@@ -1487,10 +1606,12 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         label: 'Test management',
         status,
         statusLabel,
+        ...(tm.testerNotes ? { body: fenced(tm.testerNotes), defaultOpen: false } : {}),
         detail: tm.line.replace(/^Test management[^:]*:\s*/, ''),
       });
     }
 
+    rows.push(...(detected.testReruns ?? []));
     if (b) {
       const lines: string[] = [`**Method:** ${b.method}`];
       if (b.method === 'manual' && b.checklistMarkdown) {

@@ -97,7 +97,11 @@ import { INSIGHTS_AT_GATE } from './_gate-insights.js';
 import { loadGateAttention } from './_gate-attention.js';
 import { recurrenceTag } from './09-gate-2-verify-approval.js';
 import { recurrenceKey } from './_review-findings.js';
-import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
+import {
+  gate2VerifyApprovalStep,
+  boundedTesterNotes,
+  TESTER_NOTES_LIMIT,
+} from './09-gate-2-verify-approval.js';
 import { adversarialQaReviewStep, formatQaFixDiagnosis } from './08d2-adversarial-qa-review.js';
 import { buildGateDirectiveDiagnosis, excerptDiagnosis } from './_fix-loop.js';
 import { browserVerifyStep } from './08a-browser-verify.js';
@@ -2424,6 +2428,186 @@ describe('gate-2 verification results read from 08', () => {
       }
     },
   );
+
+  it('limits rerun evidence to the latest 12 completed step rows', async () => {
+    const taskId = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+    });
+    fake.insert(schema.tasks, { id: taskId });
+    stored(passedRun, passedRun);
+    for (let round = 0; round <= 12; round++)
+      fake.insert(schema.taskSteps, {
+        taskId,
+        stepId: '08-phase-5-verify',
+        round,
+        status: 'done',
+        output: { testReruns: [{ classification: 'not-rerun', reason: 'unreadable' }] },
+      });
+    const context = { ...(ctx as object), taskId, db: fake.db, round: 12 } as never;
+    const detected = await gate2VerifyApprovalStep.detect!(context);
+    const form = gate2VerifyApprovalStep.form!(context, detected)!;
+    const rows = form.statusSummary?.filter((row) => row.statusLabel === 'NOT RERUN');
+    expect(rows).toHaveLength(12);
+    expect(rows?.[0]?.label).toContain('round 12 ');
+    expect(rows?.at(-1)?.label).toContain('round 1 ');
+  });
+
+  it('shows both failure rerun outputs and elapsed time at gate 2 without changing approval', async () => {
+    const taskId = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+    });
+    fake.insert(schema.tasks, { id: taskId });
+    stored(passedRun, passedRun);
+    fake.insert(schema.taskSteps, {
+      taskId,
+      stepId: '08-phase-5-verify',
+      round: 0,
+      status: 'done',
+      output: {
+        testReruns: [
+          {
+            classification: 'flaky',
+            ids: ['test_a.py::test_case'],
+            framework: 'pytest',
+            firstOutput: 'first assertion',
+            rerunOutput: 'second passed',
+            durationMs: 37,
+          },
+          {
+            classification: 'inconclusive',
+            framework: 'pytest',
+            reason: 'The rerun reported no test results.',
+            ids: ['test_b'],
+            durationMs: 14,
+            firstOutput: 'failed',
+            rerunOutput: 'unknown flag',
+          },
+          { classification: 'inconclusive', framework: 'jest', reason: 'Bail was enabled.' },
+        ],
+      },
+    });
+    const context = { ...(ctx as object), taskId, db: fake.db } as never;
+    const detected = await gate2VerifyApprovalStep.detect!(context);
+    const form = gate2VerifyApprovalStep.form!(context, detected)!;
+    const row = form.statusSummary?.find((r) => r.statusLabel === 'FLAKY');
+    const unclear = form.statusSummary?.filter((row) => row.statusLabel === 'INCONCLUSIVE');
+    expect(unclear?.[0]?.detail).toContain('The rerun reported no test results.');
+    expect(unclear?.[0]?.body).toContain('unknown flag');
+    expect(unclear?.[1]?.detail).toContain('Bail was enabled.');
+    expect(row?.body).toContain('first assertion');
+    expect(row?.body).toContain('second passed');
+    expect(JSON.stringify(row)).toContain('37 ms');
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'approve' });
+  });
+
+  it('keeps deletion reasons from every completed 08b round, even outside the rerun window', async () => {
+    const taskId = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+    });
+    fake.insert(schema.tasks, { id: taskId });
+    const stepId = '08b-test-management';
+    const output = {
+      action: 'manage',
+      testsDeleted: [],
+      testsUpdated: ['a.test.ts'],
+      testsCreated: [],
+      testsPassed: true,
+    };
+    const iterations = (notes: string) => [
+      { applyOutput: { ...output, notes } },
+      { applyOutput: { ...output, notes: 'later pass' } },
+    ];
+    for (let round = 0; round <= 14; round++)
+      fake.insert(schema.taskSteps, {
+        taskId,
+        stepId,
+        round,
+        status: round === 5 ? 'pending' : 'done',
+        output,
+        iterations: iterations('removed duplicate case ' + round + '.'),
+      });
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) =>
+      selectorId(id) === stepId
+        ? { round: 13, output, iterations: iterations('removed duplicate case 13.') }
+        : null,
+    );
+    const context = { ...(ctx as object), taskId, db: fake.db, round: 13 } as never;
+    const detected = await gate2VerifyApprovalStep.detect!(context);
+    const form = gate2VerifyApprovalStep.form!(context, detected)!;
+    const notes = form.statusSummary?.find((row) => row.label === 'Test management')?.body;
+    for (let round = 0; round <= 14; round++)
+      expect(notes?.split('removed duplicate case ' + round + '.')).toHaveLength(
+        round === 5 || round === 14 ? 1 : 2,
+      );
+  });
+
+  it('includes the omission line and separators in the tester note limit', () => {
+    expect(TESTER_NOTES_LIMIT).toBe(6000);
+    const notes = ['old'.repeat(12), 'middle', 'newest'];
+    const expected = '(1 earlier tester note omitted)\n\nmiddle\n\nnewest';
+    expect(boundedTesterNotes(notes, expected.length)).toBe(expected);
+    expect(boundedTesterNotes(notes, expected.length - 1)).toBe(
+      '(2 earlier tester notes omitted)\n\nnewest',
+    );
+  });
+
+  it('keeps the newest whole tester notes and counts omissions inside the gate budget', async () => {
+    const output = { action: 'manage', testsPassed: true };
+    const iterations = Array.from({ length: 12 }, (_, i) => ({
+      applyOutput: { ...output, notes: `reason ${i}.`.padEnd(550, 'x') },
+    }));
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) =>
+      selectorId(id) === '08b-test-management' ? { output, iterations } : null,
+    );
+    const detected = await gate2VerifyApprovalStep.detect!(ctx);
+    const notes = detected.testManagement?.testerNotes;
+    expect(notes?.length).toBeLessThanOrEqual(6000);
+    expect(notes).toContain('2 earlier tester notes omitted');
+    expect(notes).not.toContain('reason 1.');
+    expect(notes).toContain('reason 2.');
+    expect(notes).toMatch(/reason 11\.x+$/);
+  });
+
+  it('shows a written deletion reason even after a later tester pass', async () => {
+    const output = {
+      action: 'manage',
+      testsDeleted: ['old.test.ts'],
+      testsCreated: [],
+      testsUpdated: ['new.test.ts'],
+      testsPassed: true,
+      notes: 'fixed setup',
+    };
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) =>
+      selectorId(id) === '08b-test-management'
+        ? {
+            output,
+            iterations: [
+              {
+                applyOutput: {
+                  ...output,
+                  notes: 'Deleted old.test.ts because the approved spec removed login.',
+                },
+              },
+              { applyOutput: output },
+            ],
+          }
+        : null,
+    );
+    const detected = await gate2VerifyApprovalStep.detect!(ctx);
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    expect(form.statusSummary?.find((r) => r.label === 'Test management')?.body).toContain(
+      'Deleted old.test.ts because the approved spec removed login.',
+    );
+  });
 
   it.each([
     [null, [], true, 'warn', 'reject'],

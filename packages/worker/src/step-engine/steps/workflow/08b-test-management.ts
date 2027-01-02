@@ -30,6 +30,8 @@ import {
   KILLED_EXIT,
   killedNote,
   missingNodeDeps,
+  commandPassed,
+  type CommandExit,
 } from './_node-deps.js';
 import {
   runnerHandleForTask,
@@ -45,6 +47,8 @@ import {
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { runStepCommandInSandbox } from '../../../sandbox/step-command.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
+import { flakyTestsContext, recentFlakyTests } from './_flaky-tests.js';
+import { captureTestTree, rerunFailures, type TestRerun } from './_test-rerun.js';
 import { classifyTestEnvFailure } from './_test-env-guard.js';
 import { codeBlock, codeLine, literal } from '../../markdown-literal.js';
 import { recordCheckRun } from './_check-runs.js';
@@ -99,6 +103,7 @@ interface TestManagementDetect {
    *  a spec that named no component, or a disabled canvas — the prompt is then
    *  what it always was. */
   planImpact: string;
+  recentFlaky?: string[];
   /** Set only when the pre-flight probe RAN and the runner could load none of the repo's
    *  existing tests. Optional and absent by default: `task_steps.detect_output` is persisted
    *  and replayed, so a payload written before this existed must still render the ordinary
@@ -125,6 +130,7 @@ interface TestManagementApply {
   /** null = no selective run happened; false escalates at gate-2. */
   testsPassed: boolean | null;
   fixPasses: number;
+  testReruns?: TestRerun[];
   /** Amber caveat for the step card, read by the runner's computeDegradedNote. Set only when
    *  the tests were written but could NOT be run — never on an ordinary pass or failure. */
   degradedNote?: string;
@@ -372,6 +378,19 @@ export function buildEnumerateAllCommand(
   return { kind: 'host', args: ['npx', 'playwright', 'test', '--list'], cwd: root };
 }
 
+// Playwright's default reporter has no version banner. Only trust an installed
+// package in the command's directory, never a dependency range in the project.
+export async function playwrightLastFailed(workspace: string, cwd = ''): Promise<boolean> {
+  const root = cwd ? cwd + '/' : '';
+  const pkg =
+    (await readJson(workspace, root + 'node_modules/playwright/package.json')) ??
+    (await readJson(workspace, root + 'node_modules/@playwright/test/package.json'));
+  const version = typeof pkg?.version === 'string' && /^(\d+)\.(\d+)\.\d+$/.exec(pkg.version);
+  return (
+    !!version && (Number(version[1]) > 1 || (Number(version[1]) === 1 && Number(version[2]) >= 44))
+  );
+}
+
 /** One JSON manifest from the workspace, or null when it is absent, unreadable, refused or does not
  *  parse — the four outcomes the `pathExists` + `catch` pair already collapsed into one. */
 async function readJson(workspace: string, rel: string): Promise<Record<string, unknown> | null> {
@@ -557,7 +576,7 @@ const SCRIPT_WRAPPERS = new Set(
 );
 
 /** The runners a `scripts.test` runs as a command, in script order. */
-function scriptRunners(script: string): JsRunner[] {
+export function scriptRunners(script: string): JsRunner[] {
   const found: JsRunner[] = [];
   for (const segment of script.split(/&&|\|\||[;|&]/)) {
     const command = segment
@@ -668,6 +687,7 @@ interface GroupRun {
   group: TestGroup;
   cmd: TestCommand | null;
   result: TestRunResult;
+  rerun?: TestRerun;
   /** Why this group did not run; absent when it did, or when skipping it is routine. */
   note?: string;
 }
@@ -759,6 +779,7 @@ async function runGroup(
   // runner's latest line plus an elapsed counter that ticks through silent phases. Its
   // name says ddev but its contract is just `emitProgress`, so the host branch gets the
   // counter too, and the wait for an agent slot is the line it gives.
+  const checkTree = await captureTestTree(ctx);
   const startedAt = performance.now();
   const run = await withDdevProgress(
     ctx,
@@ -774,7 +795,7 @@ async function runGroup(
   const notRun = run.notRun !== undefined || killed;
   const result: TestRunResult = {
     ran: !notRun,
-    passed: !notRun && run.exitCode === 0,
+    passed: !notRun && commandPassed(run),
     command: run.command,
     output: run.output,
   };
@@ -830,6 +851,46 @@ async function runGroup(
     };
   }
 
+  // The runner's last-failed state belongs to this invocation. Even a list
+  // command may replace it, so do this before enumeration or the next group.
+  const addon = group.framework === 'playwright' && d.ddev && d.ddevPlaywrightAddon;
+  const files = scopeToRoot(group.files, cmd.cwd);
+  const rerun = await rerunFailures(
+    addon ? null : group.framework,
+    run.raw ?? run.output,
+    async (filter) => {
+      const prefix = filter.replaceFiles ? cmd.args.slice(0, -files.length) : cmd.args;
+      // DDEV normally parses a command a second time. Pass regular expressions
+      // as literal argv, including test titles that contain shell syntax.
+      const args = [...prefix, ...filter.args];
+      if (cmd.kind === 'ddev' && (group.framework === 'phpunit' || group.framework === 'jest'))
+        args.splice(ddevExecPrefix(cmd.cwd).length, 0, '--raw', '--');
+      const again = await withDdevProgress(
+        ctx,
+        'Rerunning failed tests',
+        (onLine) => runTestCommand(ctx, d, { ...cmd, args }, 600_000, onLine),
+        { initialLine: run.command },
+      );
+      return {
+        ran: again.notRun === undefined,
+        passed: commandPassed(again),
+        output: again.raw ?? again.output,
+      };
+    },
+    {
+      files,
+      command: run.command,
+      checkTree,
+      exitCode: run.exitCode,
+      timedOut: run.timedOut,
+      signal: run.signal,
+      playwrightFilter: () => playwrightLastFailed(d.workspacePath, cmd.cwd),
+    },
+  );
+  if (rerun.classification === 'flaky') {
+    return { group, cmd, rerun, result: { ...result, passed: true, output: rerun.rerunOutput } };
+  }
+
   // A failed run is only worth a fix agent if the runner actually ran something. Ask it to
   // ENUMERATE the same files: a non-zero exit there means it could enumerate NONE of them
   // — a harness it cannot load, or files the tester reported but never wrote — and no fix
@@ -855,6 +916,7 @@ async function runGroup(
         group,
         cmd,
         result: { ...result, ran: false },
+        rerun,
         note:
           `The ${group.framework} runner could not enumerate any of the tests this step wrote, ` +
           `so none of them were executed and further fix passes were stood down. The suite is ` +
@@ -864,7 +926,7 @@ async function runGroup(
       };
     }
   }
-  return { group, cmd, result };
+  return { group, cmd, result, rerun };
 }
 
 /** The selective run of the changed test files, one command per runner and directory. */
@@ -873,7 +935,12 @@ async function runSelectiveTests(
   d: TestManagementDetect,
   targets: string[],
   iteration: number,
-): Promise<{ testRun: TestRunResult; testsPassed: boolean | null; degradedNote?: string }> {
+): Promise<{
+  testRun: TestRunResult;
+  testsPassed: boolean | null;
+  degradedNote?: string;
+  testReruns?: TestRerun[];
+}> {
   if (targets.length === 0) {
     const output = 'no runnable test files among the changes — selective run skipped';
     return { testRun: { ran: false, passed: false, command: '', output }, testsPassed: null };
@@ -888,7 +955,8 @@ async function runSelectiveTests(
   }));
   const finish = (runs: GroupRun[]) => {
     const degradedNote = notRunNote(runs);
-    return { ...combineRuns(runs), ...(degradedNote ? { degradedNote } : {}) };
+    const testReruns = runs.flatMap((r) => r.rerun ?? []);
+    return { ...combineRuns(runs), testReruns, ...(degradedNote ? { degradedNote } : {}) };
   };
   const runnable = planned.flatMap((p) => (p.cmd ? [p.cmd] : []));
   if (runnable.length === 0) return finish(planned.map((p) => noCommand(p.group)));
@@ -1054,7 +1122,7 @@ async function runTestCommand(
   cmd: TestCommand,
   timeoutMs: number,
   onLine?: (line: string) => void,
-): Promise<{ exitCode: number; command: string; output: string; notRun?: string }> {
+): Promise<CommandExit & { command: string; output: string; raw?: string; notRun?: string }> {
   if (cmd.kind === 'ddev') {
     // Quoted for the runner's bash -lc; filterTestFiles keeps paths plain for ddev exec's re-read.
     const quoted = cmd.args.map(shellQuote).join(' ');
@@ -1064,7 +1132,10 @@ async function runTestCommand(
     const res = await ddevExec(handle, quoted, { timeoutMs, ...(onLine ? { onLine } : {}) });
     return {
       exitCode: res.exitCode,
+      timedOut: res.timedOut,
+      signal: res.signal,
       command: shownCommand(cmd),
+      raw: res.output,
       output: res.output.slice(-4000),
     };
   }
@@ -1081,7 +1152,7 @@ async function runTestCommand(
   });
   const command = shownCommand(cmd);
   if (!res.ran) return { exitCode: 1, command, output: res.note, notRun: res.note };
-  return { exitCode: res.exitCode, command, output: res.output.slice(-4000) };
+  return { exitCode: res.exitCode, command, raw: res.output, output: res.output.slice(-4000) };
 }
 
 /** Enumerating is cheap by construction — it loads the config and the spec files and stops —
@@ -1366,7 +1437,11 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
   },
 
   llm: {
-    prepare: async ({ ctx, detected }) => hydrateNoSpecBrief(ctx, detected as TestManagementDetect),
+    prepare: async ({ ctx, detected, iteration }) => {
+      const d = detected as TestManagementDetect;
+      await hydrateNoSpecBrief(ctx, d);
+      d.recentFlaky = await recentFlakyTests(ctx, iteration);
+    },
     requiredCapabilities: ['tool_use', 'file_write'],
     timeoutMs: 30 * 60 * 1000,
     skipIf: ({ formValues }) => (formValues as { action?: string }).action === 'skip',
@@ -1458,6 +1533,7 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
         'Your current working directory has the workspace mounted; work on the files there.',
         ...ROOT_CAUSE_LINES,
         ...BEHAVIOUR_FIX_LINES,
+        flakyTestsContext(d.recentFlaky),
         run ? `Command: ${run.command}` : '',
         // Test output is written BY THE REPOSITORY: a test file can print whatever it likes,
         // and this prompt hands it to an agent that edits code. `priorPassNotes` beside it is
@@ -1519,17 +1595,18 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
     let testRun: TestRunResult | null = null;
     let testsPassed: boolean | null = null;
     let degradedNote: string | undefined;
+    let testReruns: TestRerun[] = [];
 
     if (values.runTests !== false && changed) {
       const reported = [...acc.created, ...acc.updated];
       const targets = filterTestFiles(reported, { ddev: d.ddev });
       const dropped = new Set(reported.filter((f) => TEST_FILE_RE.test(f) && !targets.includes(f)));
-      ({ testRun, testsPassed, degradedNote } = await runSelectiveTests(
-        ctx,
-        d,
-        targets,
-        args.iteration,
-      ));
+      ({
+        testRun,
+        testsPassed,
+        degradedNote,
+        testReruns = [],
+      } = await runSelectiveTests(ctx, d, targets, args.iteration));
 
       if (dropped.size > 0) {
         const rule = d.ddev
@@ -1542,6 +1619,11 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
       }
     }
 
+    // A different group can require another tester pass after a flaky one.
+    // Carry those observations into the final output without duplicating history.
+    const prior = args.previousIterations.at(-1)?.applyOutput as TestManagementApply | undefined;
+    const flaky = prior?.testReruns?.filter((r) => r.classification === 'flaky') ?? [];
+    testReruns = [...flaky, ...testReruns];
     ctx.logger.info(
       {
         action,
@@ -1564,6 +1646,7 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
       testRun,
       testsPassed,
       fixPasses,
+      ...(testReruns.length ? { testReruns } : {}),
       ...(pass.incomplete || acc.incomplete ? { incomplete: true } : {}),
       ...(degradedNote ? { degradedNote } : {}),
     };

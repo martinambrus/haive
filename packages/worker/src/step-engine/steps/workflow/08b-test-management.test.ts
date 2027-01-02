@@ -884,6 +884,19 @@ describe('test-management prompts', () => {
     expect(afterFence).toContain('only when nothing installed covers the need');
   });
 
+  it('forbids hiding a failure outside the evidence fence', () => {
+    const text = fixPrompt(1);
+    for (const rule of [
+      'Never skip a test, add a fixed wait, add a retry, or rerun until green',
+      'If you cannot find the root cause, say so in your reply and include the evidence',
+      'Delete a test only with a written reason',
+    ]) {
+      expect(text).toContain(rule);
+      const before = text.slice(0, text.indexOf(rule));
+      expect(before.split(UNTRUSTED_OPEN)).toHaveLength(before.split(UNTRUSTED_CLOSE).length);
+    }
+  });
+
   it('allows an expectation change only against a named approved spec section', () => {
     const p = fixPrompt(1);
     expect(p).toContain('Fix the behaviour');

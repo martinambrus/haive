@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,12 @@ const m = vi.hoisted(() => ({
   ensureBrowsers: vi.fn(),
   killStale: vi.fn(),
 }));
+
+vi.mock('./_validation-snapshot.js', async (original) => ({
+  ...(await original<typeof import('./_validation-snapshot.js')>()),
+  readValidationSnapshot: vi.fn(async () => ({})),
+}));
+import { readValidationSnapshot } from './_validation-snapshot.js';
 
 vi.mock('../../../sandbox/step-command.js', () => ({ runStepCommandInSandbox: m.run }));
 vi.mock('./_app-runtime.js', () => ({
@@ -26,6 +32,7 @@ vi.mock('../../../sandbox/ddev-playwright.js', async (importOriginal) => ({
 }));
 
 import { scanTestInfra, testManagementStep } from './08b-test-management.js';
+import * as reruns from './_test-rerun.js';
 import { classifyTestEnvFailure } from './_test-env-guard.js';
 import { code, codeBlock } from '../../markdown-literal.js';
 
@@ -57,7 +64,11 @@ afterEach(async () => {
 
 async function apply(
   reported: string[],
-  { iteration = 0, ...over }: Record<string, unknown> & { iteration?: number } = {},
+  {
+    iteration = 0,
+    previousIterations = [],
+    ...over
+  }: Record<string, unknown> & { iteration?: number } = {},
 ) {
   const infra = await scanTestInfra(ws);
   return testManagementStep.apply(ctx, {
@@ -78,7 +89,7 @@ async function apply(
     },
     formValues: { action: 'manage', runTests: true },
     iteration,
-    previousIterations: [],
+    previousIterations,
     llmOutput: { tests_created: reported, tests_updated: [], tests_deleted: [], notes: '' },
   } as never);
 }
@@ -445,5 +456,288 @@ describe('08b: the not-run note shows data as literal markdown', () => {
     expect(out.degradedNote).toContain(
       `${code('pytest in the workspace root (py/test_x.py)')}:\n\n`,
     );
+  });
+});
+
+describe('failure rerun in a selective group', () => {
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'refuses a DDEV host interruption after the 08b summary (%j)',
+    async (interruption) => {
+      await put('jest.config.js');
+      m.ddevExec.mockResolvedValueOnce({
+        exitCode: 1,
+        ...interruption,
+        output:
+          'FAIL a.test.js\n  ● price\nTest Suites: 1 failed, 1 total\nTests: 1 failed, 1 total',
+      });
+      const out = await apply(['a.test.js'], { ddev: true });
+      expect(out).toMatchObject({
+        testsPassed: false,
+        testReruns: [
+          { classification: 'inconclusive', reason: expect.stringMatching(/timed out|signal/i) },
+        ],
+      });
+      expect(m.ddevExec).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'does not pass an 08b group that exits 0 after a DDEV host interruption (%j)',
+    async (interruption) => {
+      await put('jest.config.js');
+      m.ddevExec.mockResolvedValueOnce({
+        exitCode: 0,
+        ...interruption,
+        output: 'PASS a.test.js\nTest Suites: 1 passed, 1 total\nTests: 1 passed, 1 total',
+      });
+      const out = await apply(['a.test.js'], { ddev: true });
+      expect(out).toMatchObject({ testsPassed: false });
+    },
+  );
+
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'does not call an 08b failure flaky when the rerun exits 0 after an interruption (%j)',
+    async (interruption) => {
+      await put('jest.config.js');
+      m.ddevExec
+        .mockResolvedValueOnce({
+          exitCode: 1,
+          output:
+            'FAIL a.test.js\n  ● price\nTest Suites: 1 failed, 1 total\nTests: 1 failed, 1 total',
+        })
+        .mockResolvedValueOnce({
+          exitCode: 0,
+          ...interruption,
+          output: 'PASS a.test.js\nTest Suites: 1 passed, 1 total\nTests: 1 passed, 1 total',
+        });
+      const out = await apply(['a.test.js'], { ddev: true });
+      expect(out).toMatchObject({ testsPassed: false });
+      expect(out.testReruns?.[0]?.classification).not.toBe('flaky');
+    },
+  );
+
+  it('forwards the 08b exit code even with a complete failure summary', async () => {
+    await put('jest.config.js');
+    m.run.mockResolvedValueOnce({
+      ran: true,
+      exitCode: 2,
+      output: 'FAIL a.test.js\n  ● price\nTest Suites: 1 failed, 1 total\nTests: 1 failed, 1 total',
+    });
+    const out = await apply(['a.test.js']);
+    expect(out).toMatchObject({
+      testsPassed: false,
+      testReruns: [{ classification: 'inconclusive', reason: expect.stringMatching(/exit/i) }],
+    });
+    expect(calls()).toHaveLength(1);
+  });
+
+  it('forwards the 08b command including the group directory and selected files', async () => {
+    await haive();
+    const decide = vi.spyOn(reruns, 'rerunFailures');
+    try {
+      m.run.mockResolvedValueOnce({ ran: true, exitCode: 1, output: 'failure' });
+      await apply(['packages/api/test/a.test.ts']);
+      expect(decide.mock.calls[0]?.[3].command).toBe(
+        'cd packages/api && npx vitest run test/a.test.ts',
+      );
+    } finally {
+      decide.mockRestore();
+    }
+  });
+
+  it('quotes a Jest title for a raw DDEV rerun in 08b', async () => {
+    await put('jest.config.js');
+    m.ddevExec
+      .mockResolvedValueOnce({
+        exitCode: 1,
+        output:
+          "FAIL a.test.js\n  ● don't ; echo\nTest Suites: 1 failed, 1 total\nTests: 1 failed, 1 total",
+      })
+      .mockResolvedValueOnce({ exitCode: 0, output: 'Tests: 1 passed, 1 total' });
+    const out = await apply(['a.test.js'], { ddev: true });
+    expect(m.ddevExec.mock.calls[1]?.[1]).toBe(
+      "'exec' '--raw' '--' 'npx' 'jest' '--runTestsByPath' 'a.test.js' '--testNamePattern' '^(?:don'\\''t ; echo)$'",
+    );
+    expect(out.testsPassed).toBe(true);
+  });
+
+  it('carries flaky evidence once across tester passes and drops superseded failures', async () => {
+    await put('jest.config.js');
+    const flaky = {
+      classification: 'flaky',
+      framework: 'jest',
+      ids: ['a.test.js > price'],
+      durationMs: 10,
+      firstOutput: 'failed',
+      rerunOutput: 'passed',
+    };
+    const prior = {
+      testsCreated: ['a.test.js'],
+      testsUpdated: [],
+      testsDeleted: [],
+      testReruns: [flaky, { ...flaky, classification: 'failed' }],
+    };
+    const first = await apply([], { iteration: 1, previousIterations: [{ applyOutput: prior }] });
+    expect(first.testReruns).toEqual([flaky]);
+    const second = await apply([], {
+      iteration: 2,
+      previousIterations: [{ applyOutput: prior }, { applyOutput: first }],
+    });
+    expect(second.testReruns).toEqual([flaky]);
+  });
+
+  it('refuses a first run that wrote its golden file', async () => {
+    await haive();
+    const snapshot = vi.mocked(readValidationSnapshot);
+    snapshot.mockImplementation(async () => ({
+      golden: await readFile(path.join(ws, 'golden.txt'), 'utf8').catch(() => 'absent'),
+    }));
+    m.run
+      .mockImplementationOnce(async () => {
+        await put('golden.txt', 'new baseline');
+        return {
+          ran: true,
+          exitCode: 1,
+          output: ' RUN  v5.1.2 /ws\n FAIL  test/a.test.ts > golden\n Tests  1 failed (1)',
+        };
+      })
+      .mockResolvedValue({ ran: true, exitCode: 0, output: ' Tests  1 passed (1)' });
+    try {
+      const out = await apply(['packages/api/test/a.test.ts']);
+      expect(out).toMatchObject({
+        testsPassed: false,
+        testReruns: [
+          { classification: 'inconclusive', reason: expect.stringMatching(/tree changed/i) },
+        ],
+      });
+      expect(calls()).toHaveLength(1);
+      expect(testManagementStep.loop!.shouldContinue({ applyOutput: out } as never)).toBe(true);
+    } finally {
+      snapshot.mockReset();
+    }
+  });
+
+  it('classifies a fail-once fixture as flaky without a fixer pass or a round', async () => {
+    await haive();
+    // These are the default summaries of a two-case Vitest fixture. The passing
+    // sibling fails if the runner runs it twice.
+    let first = true;
+    const fixture = () => {
+      if (first) {
+        first = false;
+        throw new Error('red once');
+      }
+    };
+    m.run.mockImplementation(async (_, { argv }) => {
+      if (!first && !argv.includes('--last-failed')) throw new Error('sibling repeated');
+      try {
+        fixture();
+        return {
+          ran: true,
+          exitCode: 0,
+          output: 'Last Failed  1 of 1 test files\n      Tests  1 passed | 1 skipped (2)',
+        };
+      } catch {
+        return {
+          ran: true,
+          exitCode: 1,
+          output:
+            ' RUN  v5.1.2 /ws\n FAIL  test/a.test.ts > payment > should work\nError: red once\n      Tests  1 failed | 1 passed (2)',
+        };
+      }
+    });
+    try {
+      const out = await apply(['packages/api/test/a.test.ts']);
+      expect(calls()).toEqual([
+        ['packages/api', 'npx vitest run test/a.test.ts'],
+        ['packages/api', 'npx vitest run test/a.test.ts --last-failed'],
+      ]);
+      expect(out).toMatchObject({
+        testsPassed: true,
+        fixPasses: 0,
+        testReruns: [
+          {
+            classification: 'flaky',
+            ids: ['test/a.test.ts > payment > should work'],
+            firstOutput: expect.stringContaining('red once'),
+            rerunOutput: expect.stringContaining('1 passed'),
+            durationMs: expect.any(Number),
+          },
+        ],
+      });
+      expect(testManagementStep.loop!.shouldContinue({ applyOutput: out } as never)).toBe(false);
+      expect(testManagementStep.fixLoop!.evaluate(out)).toBeNull();
+    } finally {
+      m.run.mockReset();
+    }
+  });
+
+  it('keeps an unreadable or partial failure set red without rerunning anything', async () => {
+    await haive();
+    m.run.mockResolvedValueOnce({
+      ran: true,
+      exitCode: 1,
+      output: ' FAIL  test/a.test.ts > only one\n Tests  2 failed (2)',
+    });
+    const out = await apply(['packages/api/test/a.test.ts']);
+    expect(calls()).toHaveLength(1);
+    expect(out).toMatchObject({
+      testsPassed: false,
+      testReruns: [{ classification: 'not-rerun', reason: expect.stringMatching(/ids/i) }],
+    });
+  });
+
+  it('records why a runner without a native test filter was not rerun', async () => {
+    await put('cypress.config.ts');
+    m.run.mockResolvedValueOnce({ ran: true, exitCode: 1, output: '1 failing' });
+    const out = await apply(['a.spec.ts']);
+    expect(calls()).toHaveLength(1);
+    expect(out).toMatchObject({
+      testsPassed: false,
+      testReruns: [{ classification: 'not-rerun', reason: expect.stringMatching(/filter/) }],
+    });
+  });
+
+  it('refuses --last-failed when the installed Playwright predates it', async () => {
+    await haive();
+    await put('node_modules/playwright/package.json', JSON.stringify({ version: '1.40.0' }));
+    m.run.mockResolvedValueOnce({
+      ran: true,
+      exitCode: 1,
+      output: '  1 failed\n    tests/e2e/login.spec.ts:1:1 › login',
+    });
+    const out = await apply(['tests/e2e/login.spec.ts']);
+    expect(out).toMatchObject({
+      testsPassed: false,
+      testReruns: [
+        { classification: 'inconclusive', reason: expect.stringContaining('--last-failed') },
+      ],
+    });
+    expect(calls()).toHaveLength(1);
+  });
+
+  it('keeps each group independent and rejects a green exit without any passing tests', async () => {
+    await haive();
+    await put('node_modules/playwright/package.json', JSON.stringify({ version: '1.66.0' }));
+    m.run
+      .mockResolvedValueOnce({
+        ran: true,
+        exitCode: 1,
+        output: '  1 failed\n    tests/e2e/login.spec.ts:1:1 › login',
+      })
+      .mockResolvedValueOnce({ ran: true, exitCode: 0, output: '  1 passed (1s)' })
+      .mockResolvedValueOnce({
+        ran: true,
+        exitCode: 1,
+        output: ' RUN  v5.1.2 /ws\n FAIL  test/a.test.ts > total\n Tests  1 failed (1)',
+      })
+      .mockResolvedValueOnce({ ran: true, exitCode: 0, output: 'No failed tests found' });
+    const out = await apply(['tests/e2e/login.spec.ts', 'packages/api/test/a.test.ts']);
+    expect(out).toMatchObject({
+      testsPassed: false,
+      testReruns: [{ classification: 'flaky' }, { classification: 'inconclusive' }],
+    });
+    expect(calls()[1]).toEqual(['', 'npx playwright test tests/e2e/login.spec.ts --last-failed']);
+    expect(testManagementStep.loop!.shouldContinue({ applyOutput: out } as never)).toBe(true);
   });
 });

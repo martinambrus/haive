@@ -54,6 +54,12 @@ vi.mock('../../task-ledger.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../task-ledger.js')>()),
   recordLedgerEntry,
 }));
+vi.mock('./_validation-snapshot.js', async (original) => ({
+  ...(await original<typeof import('./_validation-snapshot.js')>()),
+  readValidationSnapshot: vi.fn(async () => ({})),
+}));
+import { readValidationSnapshot } from './_validation-snapshot.js';
+
 vi.mock('../../../sandbox/step-command.js', () => ({ runStepCommandInSandbox }));
 vi.mock('./_impl-changes.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_impl-changes.js')>()),
@@ -81,6 +87,7 @@ import {
   buildVerifyDegradedNote,
   declinedConfigsSentence,
   buildVerifyCommand,
+  buildDeclaredCommand,
   ddevSlot,
   resolveSlots,
   parseRuntimeSmokeOutput,
@@ -718,6 +725,261 @@ describe('phase5VerifyStep.apply', () => {
       previousIterations: [],
     } as never);
   }
+
+  it.each([true, false])(
+    'failure rerun spends one round only on a second failure (flaky=%s)',
+    async (flaky) => {
+      const red = {
+        exitCode: 1,
+        output:
+          '=== short test summary info ===\nFAILED tests/test_total.py::test_total - assert 1 == 2\n=== 1 failed, 2 passed in 1s ===',
+      };
+      ddevExec
+        .mockResolvedValueOnce(red)
+        .mockResolvedValueOnce(flaky ? { exitCode: 0, output: '=== 1 passed in 0.1s ===' } : red);
+      const out = await runApply(
+        { test: buildVerifyCommand({ runner: 'pytest' }, true) },
+        { runTest: true },
+      );
+      expect(slotExecs().map((c) => c[1])).toEqual([
+        'exec pytest',
+        'exec pytest tests/test_total.py::test_total',
+      ]);
+      expect(out).toMatchObject({
+        passed: flaky,
+        test: { passed: flaky },
+        testReruns: [
+          {
+            classification: flaky ? 'flaky' : 'failed',
+            durationMs: expect.any(Number),
+            ids: ['tests/test_total.py::test_total'],
+          },
+        ],
+      });
+      const verdict = phase5VerifyStep.fixLoop!.evaluate(out);
+      if (flaky) expect(verdict).toBeNull();
+      else
+        expect(verdict).toMatchObject({
+          blocking: true,
+          diagnosis: expect.stringContaining(red.output),
+        });
+    },
+  );
+
+  it('captures the 08 tree before the first run changes it', async () => {
+    let golden = 'old';
+    const snapshot = vi.mocked(readValidationSnapshot);
+    snapshot.mockImplementation(async () => ({ golden }));
+    try {
+      ddevExec.mockImplementationOnce(async () => {
+        golden = 'new';
+        return {
+          exitCode: 1,
+          output: 'F 1 / 1 (100%)\n1) PriceTest::testPrice\nTests: 1, Assertions: 1, Failures: 1.',
+        };
+      });
+      const out = await runApply({ test: PHPUNIT }, { runTest: true });
+      expect(out).toMatchObject({
+        passed: false,
+        testReruns: [
+          { classification: 'inconclusive', reason: expect.stringMatching(/tree changed/i) },
+        ],
+      });
+      expect(slotExecs()).toHaveLength(1);
+    } finally {
+      snapshot.mockReset();
+    }
+  });
+
+  it('forwards the 08 command so a declared bail flag blocks the rerun', async () => {
+    ddevExec.mockResolvedValueOnce({
+      exitCode: 1,
+      output: ' RUN  v5.1.2 /ws\n FAIL  a.test.ts > pay\n Tests  1 failed (1)',
+    });
+    const out = await runApply(
+      { test: buildDeclaredCommand('vitest run --bail', true) },
+      { runTest: true },
+    );
+    expect(out).toMatchObject({
+      passed: false,
+      testReruns: [{ classification: 'inconclusive', reason: expect.stringMatching(/bail/i) }],
+    });
+    expect(slotExecs()).toHaveLength(1);
+  });
+
+  it('checks the installed Playwright version before an 08 filtered rerun', async () => {
+    const workspacePath = await mkdtemp(path.join(tmpdir(), 'verify-playwright-'));
+    try {
+      const dir = path.join(workspacePath, 'node_modules/playwright');
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ version: '1.44.0' }));
+      runStepCommandInSandbox
+        .mockResolvedValueOnce({
+          ran: true,
+          exitCode: 1,
+          output: '  1 failed\n    login.spec.ts:1:1 › login',
+        })
+        .mockResolvedValueOnce({ ran: true, exitCode: 0, output: '  1 passed (1s)' });
+      const test = buildDeclaredCommand('playwright test', false);
+      const out = await runApply({ workspacePath, ddevMode: false, test }, { runTest: true });
+      expect(out).toMatchObject({ passed: true, testReruns: [{ classification: 'flaky' }] });
+      expect(runStepCommandInSandbox.mock.calls[1]?.[1].argv.at(-1)).toContain('--last-failed');
+    } finally {
+      await rm(workspacePath, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a failed slot blocking when the tree cannot be verified', async () => {
+    vi.mocked(readValidationSnapshot).mockResolvedValueOnce(null);
+    ddevExec.mockResolvedValueOnce({
+      exitCode: 1,
+      output: '=== short test summary info ===\nFAILED a.py::test_a\n=== 1 failed in 1s ===',
+    });
+    const out = await runApply(
+      { test: buildVerifyCommand({ runner: 'pytest' }, true) },
+      { runTest: true },
+    );
+    expect(out).toMatchObject({
+      passed: false,
+      testReruns: [{ classification: 'inconclusive', reason: expect.stringMatching(/tree/i) }],
+    });
+    expect(slotExecs()).toHaveLength(1);
+    expect(phase5VerifyStep.fixLoop!.evaluate(out)).toMatchObject({ blocking: true });
+  });
+
+  it.each([124, 143])(
+    'refuses a timeout or signal exit %i even with a test summary',
+    async (exitCode) => {
+      ddevExec.mockResolvedValueOnce({
+        exitCode,
+        output: '=== short test summary info ===\nFAILED a.py::test_a\n=== 1 failed in 1s ===',
+      });
+      const out = await runApply(
+        { test: buildVerifyCommand({ runner: 'pytest' }, true) },
+        { runTest: true },
+      );
+      expect(out).toMatchObject({
+        passed: false,
+        testReruns: [{ classification: 'inconclusive', reason: expect.stringMatching(/exit/i) }],
+      });
+      expect(slotExecs()).toHaveLength(1);
+    },
+  );
+
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'refuses a DDEV host interruption after the 08 summary (%j)',
+    async (interruption) => {
+      ddevExec.mockResolvedValueOnce({
+        exitCode: 1,
+        ...interruption,
+        output: 'F 1 / 1 (100%)\n1) PriceTest::testPrice\nTests: 1, Assertions: 1, Failures: 1.',
+      });
+      const out = await runApply({ test: PHPUNIT }, { runTest: true });
+      expect(out).toMatchObject({
+        passed: false,
+        testReruns: [
+          { classification: 'inconclusive', reason: expect.stringMatching(/timed out|signal/i) },
+        ],
+      });
+      expect(slotExecs()).toHaveLength(1);
+    },
+  );
+
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'does not pass an 08 run that exits 0 after a DDEV host interruption (%j)',
+    async (interruption) => {
+      ddevExec.mockResolvedValueOnce({
+        exitCode: 0,
+        ...interruption,
+        output: 'OK (1 test, 1 assertion)',
+      });
+      const out = await runApply({ test: PHPUNIT }, { runTest: true });
+      expect(out).toMatchObject({ passed: false });
+    },
+  );
+
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'does not call an 08 failure flaky when the rerun exits 0 after an interruption (%j)',
+    async (interruption) => {
+      ddevExec
+        .mockResolvedValueOnce({
+          exitCode: 1,
+          output: 'F 1 / 1 (100%)\n1) PriceTest::testPrice\nTests: 1, Assertions: 1, Failures: 1.',
+        })
+        .mockResolvedValueOnce({
+          exitCode: 0,
+          ...interruption,
+          output: 'OK (1 test, 1 assertion)',
+        });
+      const out = await runApply({ test: PHPUNIT }, { runTest: true });
+      expect(out).toMatchObject({ passed: false });
+      expect(out.testReruns?.[0]?.classification).not.toBe('flaky');
+    },
+  );
+
+  it('quotes the PHPUnit regex for a raw DDEV rerun in 08', async () => {
+    ddevExec
+      .mockResolvedValueOnce({
+        exitCode: 1,
+        output: 'F 1 / 1 (100%)\n1) PriceTest::testPrice\nTests: 1, Assertions: 1, Failures: 1.',
+      })
+      .mockResolvedValueOnce({ exitCode: 0, output: 'OK (1 test, 1 assertion)' });
+    const out = await runApply(
+      { test: buildVerifyCommand({ runner: 'phpunit' }, true) },
+      { runTest: true },
+    );
+    expect(slotExecs()[1]?.[1]).toBe(
+      "exec --raw -- 'vendor/bin/phpunit' '--filter' '/^(?:PriceTest::testPrice)$/'",
+    );
+    expect(out.passed).toBe(true);
+  });
+
+  it('failure rerun never treats output as shell syntax', async () => {
+    ddevExec.mockResolvedValueOnce({
+      exitCode: 1,
+      output:
+        '=== short test summary info ===\nFAILED tests/test_total.py::test_x[$(touch-bad)] - boom\n=== 1 failed in 1s ===',
+    });
+    const out = await runApply(
+      { test: buildVerifyCommand({ runner: 'pytest' }, true) },
+      { runTest: true },
+    );
+    expect(slotExecs()).toHaveLength(1);
+    expect(out).toMatchObject({ passed: false, testReruns: [{ classification: 'not-rerun' }] });
+  });
+
+  it.each(['vitest run', 'vitest run && other'])(
+    'failure rerun forwards only through a direct script (%s)',
+    async (script) => {
+      const workspacePath = await mkdtemp(path.join(tmpdir(), 'verify-filter-'));
+      try {
+        await writeFile(
+          path.join(workspacePath, 'package.json'),
+          JSON.stringify({ scripts: { test: script } }),
+        );
+        const test = (await resolveSlots(workspacePath, false)).test;
+        runStepCommandInSandbox
+          .mockResolvedValueOnce({
+            ran: true,
+            exitCode: 1,
+            output: ' RUN  v5.1.2 /ws\n FAIL  a.test.ts > pay\n Tests  1 failed | 1 passed (2)',
+          })
+          .mockResolvedValueOnce({ ran: true, exitCode: 0, output: ' Tests  1 passed (1)' });
+        const result = await runApply(
+          { workspacePath, ddevMode: false, test, testFramework: 'playwright' },
+          { runTest: true },
+        );
+        const direct = script === 'vitest run';
+        expect(result.passed).toBe(direct);
+        expect(runStepCommandInSandbox.mock.calls.map((c) => c[1].argv)).toEqual([
+          ['npm', 'run', 'test'],
+          ...(direct ? [['npm', 'run', 'test', '--', '--last-failed']] : []),
+        ]);
+      } finally {
+        await rm(workspacePath, { recursive: true, force: true });
+      }
+    },
+  );
 
   const slotExecs = () => ddevExec.mock.calls.filter((c) => !String(c[1]).includes('curl'));
 

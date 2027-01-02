@@ -744,6 +744,10 @@ export async function loadSameCheckRepeat(ctx: StepContext): Promise<SameCheckRe
 /** Repair passes use the approved behaviour as their contract, without claiming a hidden grader. */
 export const BEHAVIOUR_FIX_LINES = [
   'Fix the behaviour required by the approved spec; do not weaken tests to make the run pass.',
+  'Never skip a test, add a fixed wait, add a retry, or rerun until green to make a failing test pass.',
+  'If you cannot find the root cause, say so in your reply and include the evidence.',
+  'Delete a test only with a written reason. For Gate 2, put the test name and reason first in',
+  'your fix_attempt change field if requested, otherwise in your notes.',
   'Change a test expectation only where the approved spec proves it wrong; name the spec section',
   'and explain that mismatch in your notes. Without that evidence, fix the application behaviour.',
   'Where a review finding asks for a stronger test (one that cannot fail, or only checks that nothing',
