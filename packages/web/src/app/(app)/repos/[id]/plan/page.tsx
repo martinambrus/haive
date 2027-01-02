@@ -1,5 +1,6 @@
 'use client';
 import { LinkButton } from '@/components/ui';
+import { orderingBlockerMessage } from '@/lib/plan-ordering';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import Link from 'next/link';
@@ -720,7 +721,7 @@ export default function PlanPage() {
   const orderingRemaining = ordering?.groupsRemaining ?? 0;
   const orderingTooWide = ordering?.groupsTooWide ?? 0;
   const orderingTitle = ordering?.activeTaskId
-    ? 'An ordering pass is already running — wait for it to finish'
+    ? orderingBlockerMessage(ordering.activeTask)
     : (orderingRemaining === 0
         ? 'Order every group of sibling nodes so the plan can be followed by number.'
         : `${orderingRemaining} group(s) of sibling nodes still need a reader to decide their order (${ordering?.nodesRemaining ?? 0} nodes). ` +
@@ -935,6 +936,14 @@ export default function PlanPage() {
                   </span>
                 )}
               </Button>
+              {ordering?.activeTaskId && (
+                <Link
+                  href={`/tasks/${ordering.activeTaskId}`}
+                  className="text-xs text-indigo-300 hover:underline"
+                >
+                  <InlineMarkdown body={orderingTitle} />
+                </Link>
+              )}
               <Button
                 size="sm"
                 variant="secondary"

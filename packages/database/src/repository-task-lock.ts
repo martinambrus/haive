@@ -123,7 +123,7 @@ export function findOpenPlanSequence(
       inArray(schema.tasks.status, [...LIVE_TASK_STATUSES]),
       ...(excludeTaskId ? [ne(schema.tasks.id, excludeTaskId)] : []),
     ),
-    columns: { id: true },
+    columns: { id: true, status: true, pausedAt: true, budgetParkedAt: true, deadAt: true },
   });
 }
 

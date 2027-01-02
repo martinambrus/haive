@@ -105,8 +105,7 @@ clears its entry on unmount, and the callbacks are optional for components reuse
 
 - Plan starter reports its busy request, including creation and attachment uploads.
 - Ordering reports only while this page's ordering-start request is in flight. The loaded
-  overview supplies an `activeTaskId` without the task's status; that id alone cannot prove
-  work is running, and the page adds no task-status fetch.
+  overview supplies the reservation's `activeTaskId` and structural state for its wording and link; neither extends attention, and the page adds no task-status fetch.
 - The selected node reports its linked implementation tasks and its separate `advisoryTask`
   only when their status is `queued` or `running` and they carry no `pausedAt`, `budgetParkedAt` or `deadAt`; both payloads carry these structural holds because a hold can leave the previous status in place.
 - Plan chat reports a send or live working turn. Merge reports its start request, answer

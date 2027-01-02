@@ -372,6 +372,32 @@ describe.skipIf(!url)('plan task creation and deletion on Postgres', () => {
     expect(startedTasks()).toEqual([]);
   }, 30_000);
 
+  it.each(['pausedAt', 'budgetParkedAt', 'deadAt'] as const)(
+    'the overview names the ordering reservation and its %s hold',
+    async (hold) => {
+      const at = new Date();
+      const [task] = await db
+        .insert(schema.tasks)
+        .values({
+          userId: USER,
+          repositoryId,
+          type: 'plan_sequence',
+          title: 'held ordering',
+          status: 'running',
+          [hold]: at,
+        })
+        .returning();
+      const response = await app.request(`/repositories/${repositoryId}/plan`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        ordering: {
+          activeTaskId: task!.id,
+          activeTask: { status: 'running', [hold]: at.toISOString() },
+        },
+      });
+    },
+  );
+
   it('serializes overlapping ordering POSTs and queues just one START', async () => {
     // Hold the first insert at its repository foreign key until the second request is waiting too.
     const held = await holdRepositoryRow();

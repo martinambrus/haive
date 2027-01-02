@@ -249,7 +249,12 @@ async function loadSequenceProgress(
   repositoryId: string,
   nodes: Parameters<typeof computeSequenceProgress>[0],
   edges: Parameters<typeof computeSequenceProgress>[1],
-): Promise<SequenceProgress & { activeTaskId: string | null }> {
+): Promise<
+  SequenceProgress & {
+    activeTaskId: string | null;
+    activeTask: Awaited<ReturnType<typeof findOpenPlanSequence>> | null;
+  }
+> {
   const active = await findOpenPlanSequence(getDb(), repositoryId);
   const rows = await getDb()
     .select({
@@ -269,6 +274,7 @@ async function loadSequenceProgress(
   return {
     ...computeSequenceProgress(nodes, edges, askedParents(rows, NO_CURRENT_STEP)),
     activeTaskId: active?.id ?? null,
+    activeTask: active ?? null,
   };
 }
 

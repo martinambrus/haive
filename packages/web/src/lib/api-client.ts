@@ -1959,6 +1959,13 @@ export interface PlanOrderingProgress {
   /** An ordering pass already running. A second one would re-ask the same groups,
    *  because a row only counts as asked once it has answered. */
   activeTaskId: string | null;
+  /** Structural state of the reservation. Absent on older API responses. */
+  activeTask?: {
+    status: TaskStatus | 'paused';
+    pausedAt?: string | null;
+    budgetParkedAt?: string | null;
+    deadAt?: string | null;
+  } | null;
 }
 
 export interface PlanSnapshotHealth {

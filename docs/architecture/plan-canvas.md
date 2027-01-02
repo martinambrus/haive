@@ -209,7 +209,7 @@ same open `plan_sequence` lookup; Retry, Resume, allowance auto-resume and dead-
 the new-work fence before checking, then holds it through task creation and the queued
 START claim. Only the creator enqueues START after commit. A second request returns the
 open task's id and leaves its provider and experiment settings intact. The Order button
-stays disabled through navigation, but only the request extends attention.
+stays disabled through navigation and links the reservation task with paused, budget-held, dead, queued or working wording from structural state, but only the request extends attention.
 
 Whole-plan deletion takes the same task key after checkout admission. It checks open
 plan tasks again under the key and returns `plan_tasks_open` if a creator won. Each

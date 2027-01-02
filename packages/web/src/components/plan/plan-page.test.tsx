@@ -71,7 +71,15 @@ const net = vi.hoisted(() => ({
   discardScratch: vi.fn(),
   nodeCount: 1,
   originUrl: 'https://example.com/repo.git',
-  ordering: null as { activeTaskId: string } | null,
+  ordering: null as {
+    activeTaskId: string;
+    activeTask?: {
+      status: string;
+      pausedAt?: string | null;
+      budgetParkedAt?: string | null;
+      deadAt?: string | null;
+    };
+  } | null,
   active: vi.fn(),
   overview: vi.fn(),
   postPlan: vi.fn(),
@@ -581,4 +589,27 @@ it.each([
   expect(buttons(view.tree(), /^save & push$/i)[0]!.props.title).toBe(
     `Refresh, commit and push the portable plan snapshot to ${label}`,
   );
+});
+
+it.each([
+  [{ status: 'running' }, /already running/i],
+  [{ status: 'queued' }, /queued/i],
+  [{ status: 'waiting_user' }, /waiting for your input/i],
+  [{ status: 'paused' }, /paused/i],
+  [{ status: 'running', pausedAt: '2027-01-02T00:00:00Z' }, /paused/i],
+  [{ status: 'running', budgetParkedAt: '2027-01-02T00:00:00Z' }, /budget/i],
+  [{ status: 'running', deadAt: '2027-01-02T00:00:00Z' }, /unavailable steps/i],
+])('names the blocking ordering state and links its task: %j', async (activeTask, wording) => {
+  net.ordering = { activeTaskId: 'blocking-order', activeTask };
+  const view = createRenderer(() => <PlanPage />);
+  await flush(view);
+  const order = buttons(view.tree(), /order the plan/i)[0]!;
+  expect(isDisabled(order)).toBe(true);
+  expect(order.props.title).toMatch(wording);
+  const links = findAll(
+    view.tree(),
+    (node) => node.tag === 'a' && node.props.href === '/tasks/blocking-order',
+  );
+  expect(links).toHaveLength(1);
+  expect(textOf(links[0]!)).toMatch(wording);
 });
