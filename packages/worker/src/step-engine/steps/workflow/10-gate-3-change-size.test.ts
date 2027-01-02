@@ -57,6 +57,8 @@ interface Fake {
   writerRows: unknown[];
   insightEvents: unknown[];
   writersSql: string[];
+  writersParams: unknown[][];
+  roundsParams?: unknown[];
   fixRounds: number;
   roundsSql?: string;
   writersRead?: () => Promise<unknown[]>;
@@ -64,19 +66,31 @@ interface Fake {
 
 function context() {
   const events: Row[] = [];
-  const fake: Fake = { writerRows: [], insightEvents: [], writersSql: [], fixRounds: 0 };
+  const fake: Fake = {
+    writerRows: [],
+    insightEvents: [],
+    writersSql: [],
+    writersParams: [],
+    fixRounds: 0,
+  };
   const select = (fields?: Record<string, unknown>) => {
     let table: unknown;
     const chain: Record<string, any> = {};
     const note = (condition: any) => {
-      if (fields && 'count' in fields && condition)
-        fake.roundsSql = dialect.sqlToQuery(condition).sql;
+      if (fields && 'count' in fields && condition) {
+        const query = dialect.sqlToQuery(condition);
+        fake.roundsSql = query.sql;
+        fake.roundsParams = query.params;
+      }
       if (
         table &&
         getTableName(table as typeof schema.cliInvocations) === 'cli_invocations' &&
         condition
-      )
-        fake.writersSql.push(dialect.sqlToQuery(condition).sql);
+      ) {
+        const query = dialect.sqlToQuery(condition);
+        fake.writersSql.push(query.sql);
+        fake.writersParams.push(query.params);
+      }
       return chain;
     };
     Object.assign(chain, {
@@ -372,7 +386,9 @@ describe('retained delivery controls', () => {
     await change();
     await gate(ctx);
     expect(preparedDelivery(ctx)).toMatchObject({ attribution: 'pure', outerFixRounds: 3 });
-    expect(fake.roundsSql).toContain('"task_events"."event_type" = ');
+    expect(fake.roundsSql).toContain('"task_events"."task_id" = $1');
+    expect(fake.roundsSql).toContain('"task_events"."event_type" = $2');
+    expect(fake.roundsParams).toEqual([ctx.taskId, 'fix_loop.started', expect.any(String)]);
     expect(fake.roundsSql).toContain('"task_events"."created_at" <= ');
     expect(preparedDelivery(ctx)!.writers?.map((w) => w.invocationId)).toEqual(['a', 'b']);
     expect(preparedDelivery(ctx)!.writers?.[0]).toMatchObject({
@@ -388,6 +404,12 @@ describe('retained delivery controls', () => {
     expect(sql).toContain('"cli_invocations"."started_at" <= ');
     expect(sql).toContain('"cli_invocations"."summary_for_step_id" is null');
     expect(sql).not.toContain('superseded_at');
+    expect(sql).not.toContain('exit_code');
+    expect(fake.writersSql[1]).toBe(
+      `("task_events"."payload"->>'invocationId' = "cli_invocations"."id"::text and "task_events"."task_id" = "cli_invocations"."task_id" and "task_events"."event_type" = $1)`,
+    );
+    expect(fake.writersParams[1]).toEqual(['invocation.purpose']);
+    expect(fake.writersParams[2]).toEqual([ctx.taskId, expect.any(String)]);
   });
 
   it('records legitimate zero outer fix rounds for a captured lifecycle', async () => {
