@@ -63,6 +63,24 @@ it('pins an ordinary edit and new file while preserving a staged deletion', asyn
   expect(preview.tree).toBe((await git(repo, ['write-tree'])).trim());
 });
 
+it('keeps the rev-parse diagnosis when symbolic-ref would also fail', async () => {
+  const run = vi
+    .spyOn(gitExec, 'gitRun')
+    .mockResolvedValueOnce({ code: 128, stdout: '', stderr: 'fatal: HEAD read failed' })
+    .mockResolvedValueOnce({ code: 128, stdout: '', stderr: 'fatal: branch read failed' });
+  const preview = gitPreview('/repo');
+  await expect(preview).rejects.toThrow(
+    'cannot read HEAD (rev-parse code 128): fatal: HEAD read failed',
+  );
+  await expect(preview).rejects.toBeInstanceOf(ToolOutputError);
+  expect(run).toHaveBeenCalledExactlyOnceWith('/repo', [
+    'rev-parse',
+    '--verify',
+    '--quiet',
+    'HEAD',
+  ]);
+});
+
 it.each([128, gitExec.GIT_TIMED_OUT])(
   'keeps a HEAD read error even if the branch would be absent (code %i)',
   async (code) => {

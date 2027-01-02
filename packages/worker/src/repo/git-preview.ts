@@ -8,7 +8,7 @@ import { removeNoFollow } from '@haive/shared/fs-safe';
 import { parsePorcelainZ } from '../step-engine/steps/workflow/_commit-diff.js';
 import { visiblePreviewPaths } from './git-index-flags.js';
 import { FS_RECOVERY_EXCLUDES } from './git-stage.js';
-import { GIT_MAX_BUFFER, gitRun } from './git-exec.js';
+import { GIT_MAX_BUFFER, gitRun, type GitRunResult } from './git-exec.js';
 import { cleanCommitMessage } from './git-commit.js';
 import { gitOperationWord, openGitOperation } from './git-operation.js';
 
@@ -38,6 +38,13 @@ export interface GitPreview {
   paths: string[];
 }
 
+function headReadError(tip: GitRunResult): ToolOutputError {
+  // ToolOutputError keeps git's own line in the owner's diagnosis and out of the logs.
+  return new ToolOutputError(
+    `git preview failed: cannot read HEAD (rev-parse code ${tip.code}): ${tip.stderr || tip.stdout}`,
+  );
+}
+
 /** Snapshot exactly what an add would commit, without changing the user's index.
  *  A supplied path set ignores later unrelated files. The tree pins bytes and modes,
  *  including binary and oversized files whose preview contains metadata only.
@@ -62,13 +69,14 @@ export async function gitPreview(
   };
   try {
     const tip = await gitRun(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    if (tip.code !== 0 && tip.code !== 1) throw headReadError(tip);
     const symbolic = await gitRun(cwd, ['symbolic-ref', '-q', 'HEAD']);
     if (symbolic.code !== 0 && symbolic.code !== 1)
       throw new Error('The checkout branch could not be read for the commit preview.');
     const ref = symbolic.code === 0 ? symbolic.stdout.trim() : 'HEAD';
-    if (tip.code !== 0) {
+    if (tip.code === 1) {
       // An unresolved HEAD alone does not prove that the branch has no commits.
-      if (tip.code === 1 && ref.startsWith('refs/heads/')) {
+      if (ref.startsWith('refs/heads/')) {
         const branch = await gitRun(cwd, ['show-ref', '--verify', '--quiet', ref]);
         if (branch.code === 1) throw new GitPreviewUnbornHeadError();
         if (branch.code !== 0)
@@ -76,10 +84,7 @@ export async function gitPreview(
             `git preview failed: cannot verify the HEAD branch (show-ref code ${branch.code}): ${branch.stderr || branch.stdout}`,
           );
       }
-      // ToolOutputError keeps git's own line in the owner's diagnosis and out of the logs.
-      throw new ToolOutputError(
-        `git preview failed: cannot read HEAD (rev-parse code ${tip.code}): ${tip.stderr || tip.stdout}`,
-      );
+      throw headReadError(tip);
     }
     const head = tip.stdout.trim();
     const base = baseHead ?? head;
