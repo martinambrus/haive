@@ -19,13 +19,18 @@ export async function git(repo: string, args: string[]): Promise<string> {
   return (await gitExec(args, { cwd: repo, env: identity })).stdout;
 }
 
-export async function repoFixture() {
-  const repo = await mkdtemp(path.join(tmpdir(), 'nested-repo-'));
+export async function seedRepo(repo: string) {
+  // gitExec disables automatic maintenance so no detached job races the template copy.
   await git(repo, ['init', '-q', '-b', 'main']);
   await writeFileNoFollow(repo, '.git/info/exclude', '.haive/\n');
   await writeFileNoFollow(repo, 'a.txt', 'before\n');
   await git(repo, ['add', '-A']);
   await git(repo, ['commit', '-q', '-m', 'seed']);
+}
+
+export async function repoFixture() {
+  const repo = await mkdtemp(path.join(tmpdir(), 'nested-repo-'));
+  await seedRepo(repo);
   return {
     repo,
     cleanup: () => removeNoFollow(tmpdir(), path.basename(repo), { recursive: true }),

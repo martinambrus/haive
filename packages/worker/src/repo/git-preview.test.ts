@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import * as safeFs from '@haive/shared/fs-safe';
-import { git, identity, repoFixture } from '../../test/support/nested-repo.js';
+import { gitTemplate } from '../../test/support/git-template.js';
+import { git, identity, seedRepo } from '../../test/support/nested-repo.js';
 import * as gitExec from './git-exec.js';
 import { ToolOutputError } from '../tool-output-error.js';
 import {
@@ -16,10 +17,10 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
+
+const template = gitTemplate(seedRepo);
 async function setup() {
-  const fixture = await repoFixture();
-  cleanups.push(fixture.cleanup);
-  return fixture.repo;
+  return (await template.copy()).dir;
 }
 
 it('keeps an ignored file removed from the index out of the pinned tree', async () => {
