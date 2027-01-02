@@ -8,7 +8,7 @@ import ts from 'typescript';
 import { expect, it } from 'vitest';
 
 const exec = promisify(execFile);
-// Transpiles every source file and spawns node three times: far beyond the 5 s default on CI.
+// Transpiles every source file and spawns node four times: far beyond the 5 s default on CI.
 it(
   'runs main through a symlink to the built CLI, while importing it has no side effects',
   { timeout: 30_000 },
@@ -47,6 +47,12 @@ it(
         });
         expect(result.stderr).toBe('');
       }
+      await expect(
+        exec(process.execPath, [join(dir, 'recover-admin-cli.js'), '/private/argument']),
+      ).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining("'[path]'"),
+      });
       const result = await exec(process.execPath, [
         '--input-type=module',
         '-e',
