@@ -176,6 +176,13 @@ Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` sw
 
 Leftovers (parked audit): task end only logs an editor removal failure and still removes the worktree the editor may mount (`task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595; consequential); repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757, `app-runner.ts` ~:909-930 swallows its failures; consequential); a failed workspace removal only warns and the cleanup row is still deleted (~:5815-5818; consequential); an unlabelled legacy task editor whose task row is gone is not listed as owned (`runtime-runner-ownership.ts` ~:49-72; minor).
 
+### T1128 · FNF[task-ledger-redaction]: agent notes reach the task ledger without credential redaction (+1)
+
+status: open · kind: fix · found: T1122 P10(a) reviews 2027-01-02 · priority: P3
+
+1. `recordLedgerEntry` (`step-engine/task-ledger.ts` ~:73) scrubs worker paths but not credentials. The 08a tester's and fixer's `notes` (`08a-browser-verify.ts` ~:1443, ~:1523) and other steps' agent prose reach the ledger, and later prompts read the ledger. Redact with `redactCredentialText` at the one chokepoint, after checking the existing callers' tests. PRE-EXISTING, consequential.
+2. The 08a tester's `notes` are also stored unredacted in `output` (`08a-browser-verify.ts` ~:1699), which the task page's Apply panel shows. PRE-EXISTING, minor.
+
 ### T1127 · FNF[flaky-rerun-followups]: filtered rerun leftovers after T1119 (+3)
 
 status: done 2027-01-02, merged #2057 792af5d02 13:45:34Z (install: restart the worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: T1119 reviews 2027-01-02 · priority: P3
