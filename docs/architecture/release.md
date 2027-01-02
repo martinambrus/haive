@@ -274,8 +274,11 @@ A mismatch or a missing file refuses with its name and leaves the destination as
 then also holds `"scripts": { "<name>": "sha256:<hex>" }` for the placed helpers. A declaration
 without `files`, or without a valid hash for one of the installer's two scripts, fails manifest
 parsing; a script name the installer does not use is ignored. The new `.env` gets
-`HAIVE_REPO=<owner/name>`, which the static `haive` reads for the manifest URL, and the installer
-refuses a repository that is not `owner/name`. Because the static helpers and the updater compose
+`HAIVE_REPO=<owner/name>`. Both static helpers read it for public upgrades, and the run overlay
+passes it to the API for in-app upgrades. All three default to `martinambrus/haive` for an absent
+or empty value and reject malformed repository names before constructing a GitHub URL. The API's
+explicit `HAIVE_RELEASE_MANIFEST_URL` template takes precedence. Channel upgrades use the release
+image instead. Because the static helpers and the updater compose
 whichever overlay file is present, the installer also removes a leftover GPU or Vulkan overlay it
 did not select (Windows selects none, so it removes both). Without `bundle.scripts` both installers
 generate the helpers as before, and their output is unchanged.

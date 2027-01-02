@@ -1,5 +1,5 @@
 // install/static/haive and haive.ps1 against the scripts today's installers write: the same docker
-// calls, docker environment, HTTP calls and exit status, except for the differences D1-D5 below.
+// calls, docker environment, HTTP calls and exit status, except for the differences below.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { parseEnv } from 'node:util';
 import {
   HAS_PTY,
   HAS_PWSH,
@@ -50,10 +51,29 @@ mkdirSync(bin);
 for (const name of ['docker', 'curl']) writeFileSync(join(bin, name), RUN_STUB, { mode: 0o755 });
 after(() => rmSync(root, { recursive: true, force: true }));
 
+// The one intended difference from the generated helpers: an upgrade also tells the updater the
+// network it joins, so its one-shot containers start there (the generated helpers left it to the
+// updater's default). Applied to an expected updater run that lacks it.
+const withUpdaterNetwork = (call) => {
+  if (
+    call.tool !== 'docker' ||
+    call.argv[0] !== 'run' ||
+    call.argv.includes('--entrypoint') ||
+    !call.argv.some((a) => a.includes('/haive-updater:')) ||
+    call.argv.some((a) => a.startsWith('HAIVE_NETWORK='))
+  )
+    return call;
+  const argv = [...call.argv];
+  const network = argv[argv.indexOf('--network') + 1];
+  const at = argv.findIndex((a) => a.startsWith('HAIVE_INSTALL_ID='));
+  argv.splice(at + 1, 0, '-e', `HAIVE_NETWORK=${network}`);
+  return { ...call, argv };
+};
+
 // Exact argv, environment, cwd and exit status.
 const same = (actual, expected) => {
   assert.equal(actual.status, expected.status, `exit status\n${actual.output}`);
-  assert.deepEqual(actual.calls, expected.calls, actual.output);
+  assert.deepEqual(actual.calls, expected.calls.map(withUpdaterNetwork), actual.output);
 };
 const argvs = (result) => result.calls.map((c) => [c.tool, ...c.argv]);
 const dockerCalls = (result) => result.calls.filter((c) => c.tool === 'docker');
@@ -128,14 +148,46 @@ function cases(lang, installs) {
     { install, script: install, args, ...extra },
     { install, script: 'candidate', args, ...extra },
   ];
-  const equivalent = ([legacy, candidate]) => same(candidate, legacy);
+  const channelExport =
+    /^(?:HAIVE_\w*|POSTGRES_\w*|COMPOSE_PROJECT_NAME|CONFIG_ENCRYPTION_KEY|JWT_SECRET|DOCKER_CONFIG)$/;
+  const equivalent = ([legacy, candidate]) => {
+    // The generated public helpers left both identities to Compose. The generated PowerShell
+    // channel helper exported only DOCKER_CONFIG from the installer fixture.
+    const calls = legacy.calls.map((call) => {
+      if (call.tool !== 'docker' || call.argv[0] !== 'compose') return call;
+      const settings =
+        ps1 && call.env.DOCKER_CONFIG
+          ? Object.fromEntries(
+              Object.entries(parseEnv(installs['channel/none'].envText)).filter(([name]) =>
+                channelExport.test(name),
+              ),
+            )
+          : { HAIVE_INSTALL_ID: 'unit', COMPOSE_PROJECT_NAME: 'unit' };
+      return { ...call, env: { ...call.env, ...settings } };
+    });
+    same(candidate, { ...legacy, calls });
+  };
 
+  const assertUsage = (result) => {
+    assert.equal(result.status, 2);
+    assert.match(result.output, /usage:/);
+    assert.deepEqual(result.calls, []);
+  };
   for (const { key, label } of variants) {
     for (const [title, args] of commands) {
       // Guards against two empty records comparing equal.
       const silent =
         /without a version|no argument|unknown command/.test(title) ||
         (title.startsWith('pull') && !key.startsWith('channel'));
+      // The generated PowerShell helper returned success for most usage errors.
+      if (ps1 && silent) {
+        add(
+          `management: ${label}: ${title} prints usage and exits 2`,
+          [{ install: key, script: 'candidate', args }],
+          ([result]) => assertUsage(result),
+        );
+        continue;
+      }
       add(`equivalence: ${label}: ${title}`, pair(key, args), (results) => {
         if (!silent) assert.ok(results[0].calls.length > 0, results[0].output);
         equivalent(results);
@@ -149,7 +201,7 @@ function cases(lang, installs) {
         ...pair(key, upgrade, { env: { STUB_EXIT: '7' } }),
       ],
       (r) => {
-        for (let i = 0; i < r.length; i += 2) same(r[i + 1], r[i]);
+        for (let i = 0; i < r.length; i += 2) equivalent([r[i], r[i + 1]]);
         // A failed `up` or upgrade must not read as success: both exit with docker's status.
         for (const i of [1, 5]) assert.equal(r[i].status, 7, r[i].output);
       },
@@ -171,6 +223,226 @@ function cases(lang, installs) {
   const channelKey = 'channel/none';
   const publicLabel = variants[0].label;
   const channelLabel = variants.find((v) => v.channel).label;
+  // The generated PowerShell helper predates these commands and flags. Check both static
+  // helpers against the same argv instead of treating the generated helper as the oracle.
+  for (const key of [publicKey, channelKey]) {
+    const candidate = (args, set = {}) => ({
+      install: key,
+      script: 'candidate',
+      args,
+      set,
+      tty: false,
+    });
+    const shell = {
+      HAIVE_INSTALL_ID: 'other',
+      COMPOSE_PROJECT_NAME: 'other_project',
+      COMPOSE_ENV_FILES: 'other.env',
+      COMPOSE_DISABLE_ENV_FILE: '1',
+      HAIVE_REPO: 'other/fork',
+      HAIVE_API_IMAGE: 'other/api',
+      POSTGRES_USER: 'other_user',
+      DOCKER_CONFIG: '/other/config',
+      HAIVE_REGISTRY_TOKEN: randomBytes(16).toString('hex'),
+    };
+    for (const [command, assigned] of [
+      ['up', true],
+      ['down', false],
+    ]) {
+      const run = candidate([command], {
+        HAIVE_INSTALL_ID: assigned ? '"local" # id' : undefined,
+        COMPOSE_PROJECT_NAME: assigned ? "'local_project'" : undefined,
+        HAIVE_REPO: assigned ? 'local/fork' : undefined,
+      });
+      add(
+        `management: ${lang} ${key}: ${command} isolates the Compose project and install id`,
+        [{ ...run, env: { ...shell, STUB_EXIT: assigned ? '0' : '7' } }],
+        ([result]) => {
+          assert.equal(result.status, assigned ? 0 : 7);
+          const [call] = dockerCalls(result);
+          assert.equal(call.argv[0], 'compose');
+          assert.equal(call.env.HAIVE_INSTALL_ID, assigned ? 'local' : undefined);
+          assert.equal(call.env.COMPOSE_PROJECT_NAME, assigned ? 'local_project' : undefined);
+          assert.equal(call.env.HAIVE_REPO, assigned ? 'local/fork' : undefined);
+          assert.equal(call.env.COMPOSE_ENV_FILES, undefined);
+          assert.equal(call.env.COMPOSE_DISABLE_ENV_FILE, undefined);
+          if (ps1) assert.ok(result.restored);
+        },
+      );
+    }
+    if (key === channelKey) {
+      const run = candidate(['pull'], {
+        HAIVE_API_IMAGE: 'local/api',
+        POSTGRES_USER: '"local_user" # role',
+        DOCKER_CONFIG: '/local/config',
+        HOST_REPO_ROOT: '/local/repos',
+        DOCKER_HOST: 'unix:///from-dotenv',
+        haive_lowercase: 'ignored',
+        'HAIVE_WITH-DASH': 'ignored',
+      });
+      add(
+        `management: ${lang} ${key}: pull exports channel settings and clears the token`,
+        [{ ...run, env: { ...shell, DOCKER_HOST: 'unix:///from-shell' } }],
+        ([result]) => {
+          assert.equal(result.status, 0);
+          const [call] = dockerCalls(result);
+          assert.equal(call.env.HAIVE_API_IMAGE, 'local/api');
+          assert.equal(call.env.POSTGRES_USER, 'local_user');
+          assert.equal(call.env.DOCKER_CONFIG, '/local/config');
+          assert.ok(!('HAIVE_REGISTRY_TOKEN' in call.env));
+          assert.equal(call.env.HOST_REPO_ROOT, undefined);
+          assert.equal(call.env.DOCKER_HOST, 'unix:///from-shell');
+          assert.equal(call.env.haive_lowercase, undefined);
+          assert.equal(call.env['HAIVE_WITH-DASH'], undefined);
+          if (ps1) assert.ok(result.restored);
+        },
+      );
+      add(
+        `management: ${lang} ${key}: down leaves a quoted Windows HOST_REPO_ROOT to Compose`,
+        [candidate(['down'], { HOST_REPO_ROOT: '"D:\\x"' })],
+        ([result]) => {
+          assert.equal(result.status, 0);
+          const [call] = dockerCalls(result);
+          assert.equal(call.argv[0], 'compose');
+          assert.equal(call.argv.at(-1), 'down');
+          assert.equal(call.env.HOST_REPO_ROOT, undefined);
+          if (ps1) assert.ok(result.restored);
+        },
+      );
+    }
+    for (const [command, defaults, extra] of [
+      ['up', ['-d'], ['--wait', 'api', 'web']],
+      ['down', [], ['--timeout', '15']],
+      ['logs', ['-f'], ['--tail', '5', 'worker']],
+      ['ps', [], ['-f', 'status=running', '--format', 'table {{.Name}}']],
+      ...(key === channelKey ? [['pull', [], ['--quiet', 'web']]] : []),
+    ]) {
+      add(
+        `management: ${lang} ${key}: ${command} forwards arguments`,
+        [candidate([command, ...extra])],
+        ([result]) => {
+          assert.equal(result.status, 0);
+          assert.deepEqual(argvs(result), [
+            [
+              'docker',
+              'compose',
+              '-f',
+              'docker-compose.yml',
+              '-f',
+              'docker-compose.run.yml',
+              command,
+              ...defaults,
+              ...extra,
+            ],
+          ]);
+        },
+      );
+    }
+    for (const args of [upgrade, RECOVER]) {
+      add(
+        `management: ${lang} ${key}: ${args[0]} uses HAIVE_NETWORK`,
+        [candidate(args, { HAIVE_NETWORK: 'custom-network' })],
+        ([result]) => {
+          assert.equal(result.status, 0);
+          const [call] = dockerCalls(result);
+          const at = call.argv.indexOf('--network');
+          assert.deepEqual(call.argv.slice(at, at + 2), ['--network', 'custom-network']);
+          // The upgrade's own one-shot containers must land on the same network.
+          if (args === upgrade) assert.ok(call.argv.includes('HAIVE_NETWORK=custom-network'));
+        },
+      );
+      const password = randomBytes(16).toString('hex');
+      const encryptionKey = randomBytes(32).toString('hex');
+      const run = candidate(args, {
+        POSTGRES_USER: '"operator" # role',
+        POSTGRES_DB: "'custom_db'",
+        POSTGRES_PASSWORD: password,
+        CONFIG_ENCRYPTION_KEY: encryptionKey,
+        HAIVE_REGISTRY: 'registry.example/own',
+        HAIVE_VERSION: 'v9.9.9',
+      });
+      add(`management: ${lang} ${key}: ${args[0]} uses install settings`, [run], ([result]) => {
+        assert.equal(result.status, 0);
+        if (ps1) assert.ok(result.restored);
+        const [call] = dockerCalls(result);
+        assert.ok(call);
+        assert.ok(
+          call.env.DATABASE_URL === `postgres://operator:${password}@postgres:5432/custom_db`,
+        );
+        assert.ok(call.env.CONFIG_ENCRYPTION_KEY === encryptionKey);
+        assert.ok(!call.argv.some((a) => a.includes(password) || a.includes(encryptionKey)));
+        if (args === RECOVER) {
+          assert.deepEqual(call.argv, [
+            'run',
+            '--rm',
+            '--log-driver',
+            'none',
+            '-i',
+            '--network',
+            'unit-network',
+            '-e',
+            'HAIVE_INSTALL_ID=unit',
+            '-e',
+            'DATABASE_URL',
+            '-e',
+            'REDIS_URL=redis://redis:6379',
+            '-e',
+            'CONFIG_ENCRYPTION_KEY',
+            '--entrypoint',
+            'node',
+            'registry.example/own/haive-updater:9.9.9',
+            'packages/updater/dist/recover-admin-cli.js',
+            ...RECOVER.slice(1),
+          ]);
+        }
+      });
+    }
+  }
+  if (ps1) {
+    add(
+      'management: ps1: logs forwards comma-separated services as separate arguments',
+      [{ install: publicKey, script: 'candidate', args: ['logs', ['api', 'web']] }],
+      ([result]) => {
+        assert.equal(result.status, 0);
+        const [call] = dockerCalls(result);
+        assert.deepEqual(call.argv.slice(-4), ['logs', '-f', 'api', 'web']);
+      },
+    );
+    for (const name of ['HAIVE_REGISTRY', 'HAIVE_VERSION']) {
+      add(
+        `management: ps1: recover-admin refuses a missing ${name} before docker`,
+        [{ install: publicKey, script: 'candidate', args: RECOVER, set: { [name]: undefined } }],
+        ([result]) => {
+          assert.equal(result.status, 1);
+          assert.ok(result.output.includes(name) && result.output.includes('.env'));
+          assert.deepEqual(result.calls, []);
+        },
+      );
+    }
+    add(
+      'management: ps1: recover-admin returns the docker exit code',
+      [{ install: publicKey, script: 'candidate', args: RECOVER, env: { STUB_EXIT: '7' } }],
+      ([result]) => assert.equal(result.status, 7),
+    );
+    for (const port of [undefined, '', '3141']) {
+      add(
+        `management: ps1: version with HAIVE_API_PORT=${port}`,
+        [
+          {
+            install: publicKey,
+            script: 'candidate',
+            args: ['version'],
+            set: { HAIVE_API_PORT: port },
+          },
+        ],
+        ([result]) => {
+          assert.equal(result.status, 0);
+          assert.deepEqual(argvs(result), [
+            ['Invoke-RestMethod', `http://localhost:${port || '3001'}/version`],
+          ]);
+        },
+      );
+    }
+  }
   const withRepo = (values, args, extra = {}) => [
     { install: publicKey, script: publicKey, args, append: values },
     { install: publicKey, script: 'candidate', args, env: extra, append: values },
@@ -248,7 +520,12 @@ function cases(lang, installs) {
       ([legacy, candidate]) => {
         // The environment may carry the shell's value through; only the URL is the script's choice.
         assert.equal(candidate.status, legacy.status, candidate.output);
-        assert.deepEqual(argvs(candidate), argvs(atSlug(legacy, slug)), candidate.output);
+        const expected = atSlug(legacy, slug);
+        assert.deepEqual(
+          argvs(candidate),
+          argvs({ ...expected, calls: expected.calls.map(withUpdaterNetwork) }),
+          candidate.output,
+        );
       },
     );
   for (const [title, args] of [
@@ -260,7 +537,20 @@ function cases(lang, installs) {
       add(
         `D1: ${publicLabel}: HAIVE_REPO=${slug} does not affect ${title}`,
         withRepo([`HAIVE_REPO=${slug}`], args),
-        equivalent,
+        // Compose read HAIVE_REPO from .env before; the helper now passes that same value so an
+        // exported one cannot replace it.
+        ([legacy, candidate]) =>
+          equivalent([
+            {
+              ...legacy,
+              calls: legacy.calls.map((call) =>
+                call.tool === 'docker' && call.argv[0] === 'compose'
+                  ? { ...call, env: { ...call.env, HAIVE_REPO: slug } }
+                  : call,
+              ),
+            },
+            candidate,
+          ]),
       );
   for (const slug of ['acme/fork', 'a/b/c'])
     add(
@@ -319,7 +609,8 @@ function cases(lang, installs) {
           { install: channelKey, script: 'candidate', args, set: { HAIVE_CHANNEL: value } },
         ],
         ([legacy, candidate]) => {
-          same(candidate, legacy);
+          if (ps1 && command === 'pull') return assertUsage(candidate);
+          equivalent([legacy, candidate]);
           if (command === 'upgrade') {
             const [run] = dockerCalls(candidate);
             assert.ok(run.argv.includes(VERSION_URL(UPSTREAM, '10.0.0')), run.argv.join(' '));
@@ -530,19 +821,26 @@ foreach ($case in $cases) {
     if ($null -ne $f.Value) { [IO.File]::WriteAllText($path, $f.Value) }
   }
   foreach ($e in $case.env.PSObject.Properties) { Set-Item -LiteralPath "Env:$($e.Name)" -Value $e.Value }
+  $before = Snapshot
   Set-Location /
   $global:LASTEXITCODE = 0
   $code = $null
   $output = try { Invoke-Expression $case.command *>&1 | Out-String }
             catch { $code = 1; $_ | Out-String }
   if ($null -eq $code) { $code = $global:LASTEXITCODE }
-  [IO.File]::WriteAllText($case.result, (ConvertTo-Json @{ status = $code; output = "$output" }))
+  $after = Snapshot
+  $restored = $before.Count -eq $after.Count
+  foreach ($name in $before.Keys) {
+    if ($before[$name] -cne $after[$name]) { $restored = $false }
+  }
+  [IO.File]::WriteAllText($case.result, (ConvertTo-Json @{ status = $code; output = "$output"; restored = $restored }))
   foreach ($name in @((Snapshot).Keys)) { if (-not $clean.ContainsKey($name)) { Remove-Item -LiteralPath "Env:$name" } }
   foreach ($name in $clean.Keys) { Set-Item -LiteralPath "Env:$name" -Value $clean[$name] }
 }
 `;
 
 function runPs1Batch(installs, runs, tty) {
+  const quote = (a) => `'${a.replaceAll("'", "''")}'`;
   const batch = `ps1-${tty ? 'tty' : 'notty'}`;
   const driver = join(root, `${batch}-driver.ps1`);
   writeFileSync(driver, PS1_DRIVER);
@@ -553,7 +851,11 @@ function runPs1Batch(installs, runs, tty) {
     const record = join(root, `${batch}-${i}.rec`);
     const result = join(root, `${batch}-${i}.json`);
     const script = join(ready.dir, ready.name).replaceAll("'", "''");
-    const args = run.args.map((a) => (/^-[A-Za-z]/.test(a) ? a : `'${a.replaceAll("'", "''")}'`));
+    const args = run.args.map((a) => {
+      // An unquoted comma makes PowerShell pass an array to the script.
+      if (Array.isArray(a)) return a.map(quote).join(',');
+      return /^-[A-Za-z]/.test(a) ? a : quote(a);
+    });
     jobs.push({
       dir: ready.dir,
       files: ready.files,

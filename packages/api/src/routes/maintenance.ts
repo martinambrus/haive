@@ -479,10 +479,23 @@ const stripV = (v: string): string => v.replace(/^v/, '');
  *  manifest's own `version` field does not. Both placeholders are substituted so an install
  *  publishing manifests elsewhere can point at either shape. */
 function manifestUrl(version: string): string {
-  const template =
-    process.env.HAIVE_RELEASE_MANIFEST_URL ||
-    'https://github.com/martinambrus/haive/releases/download/{tag}/release.json';
-  return template.replaceAll('{tag}', `v${version}`).replaceAll('{version}', version);
+  const template = process.env.HAIVE_RELEASE_MANIFEST_URL;
+  if (template) return template.replaceAll('{tag}', `v${version}`).replaceAll('{version}', version);
+
+  const repo = process.env.HAIVE_REPO || 'martinambrus/haive';
+  // Match the installers and static helpers. A URL parser would resolve dot segments away.
+  const parts = repo.split('/');
+  if (
+    parts.length !== 2 ||
+    parts.some((part) => part === '.' || part === '..' || !/^[A-Za-z0-9_.-]+$/.test(part))
+  ) {
+    // A mistakenly pasted repository URL can contain credentials.
+    throw new HttpError(
+      400,
+      "Invalid HAIVE_REPO. Set HAIVE_REPO to owner/name in this install's .env, clear any shell override and recreate the api container.",
+    );
+  }
+  return `https://github.com/${repo}/releases/download/v${version}/release.json`;
 }
 
 /** Upgrade history, and whether this install can start one at all. */
@@ -570,6 +583,9 @@ maintenanceRoutes.post('/upgrade', async (c) => {
   // itself, and `docker run` pulls it, so a version with no published updater fails here — loudly,
   // before anything has been held — rather than halfway through a maintenance window.
   const image = `${registry()}/haive-updater:${version}`;
+  // The updater starts its one-shot containers on HAIVE_NETWORK (else <id>-network), so it must
+  // be told the network it was joined to.
+  const network = process.env.HAIVE_NETWORK || networkName('network');
   const args = [
     'run',
     '-d',
@@ -579,7 +595,7 @@ maintenanceRoutes.post('/upgrade', async (c) => {
     '--name',
     containerName(CONTAINER_FAMILY.upgrade, version, Date.now()),
     '--network',
-    process.env.HAIVE_NETWORK || networkName('network'),
+    network,
     '-v',
     '/var/run/docker.sock:/var/run/docker.sock',
     '-v',
@@ -599,6 +615,8 @@ maintenanceRoutes.post('/upgrade', async (c) => {
     // join `haive-network` — another install's, on any namespaced install.
     '-e',
     `HAIVE_INSTALL_ID=${installId()}`,
+    '-e',
+    `HAIVE_NETWORK=${network}`,
     '-e',
     'DOCKER_HOST=unix:///var/run/docker.sock',
     ...(channel !== 'public'

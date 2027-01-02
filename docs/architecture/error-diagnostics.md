@@ -211,8 +211,8 @@ restart, accepting what depended on it: a new `master_kek` orphans every envelop
 wrapped, a new `email_blind_index_pepper` breaks every email login lookup, a new `jwt_secret` signs
 everyone out. An optional row is entered again in its admin page.
 `recover-admin` reports a refusal as "does not decrypt the stored system secrets" and never offers the
-override. The `./haive` helper and its PowerShell fallback forward only `DATABASE_URL`, `REDIS_URL`
-and `CONFIG_ENCRYPTION_KEY`, so they cannot discard; the `docker exec` form below runs inside the api
+override. Both helpers and their fallbacks pass only the install id, `DATABASE_URL`, `REDIS_URL`
+and `CONFIG_ENCRYPTION_KEY`, so they cannot discard. The `docker exec` form below runs inside the api
 container and inherits its `HAIVE_DISCARD_UNREADABLE_SECRETS`, so keep that at 0 when running it.
 
 **An environment key is checked before it seeds Redis.** `ConfigService.ensureEncryptionKey` seeded
@@ -241,9 +241,7 @@ three system secrets under the previous order; now it deletes nothing, and a pro
 race has its key in Redis before the delete opens.
 
 **Recover an administrator after key loss.** First let boot finish with the discard override, then
-remove the override. New installations created with this release have the recovery subcommand.
-The installer writes the helper once; upgrades do not refresh it, so an older installation's
-`./haive` cannot run this subcommand. From a new installation's directory, run:
+remove the override. From the installation directory, run the recovery command for your shell.
 
 ```sh
 ./haive recover-admin --email admin@example.com
@@ -251,8 +249,16 @@ The installer writes the helper once; upgrades do not refresh it, so an older in
 ./haive recover-admin --email admin@example.com --user-id <admin-uuid>
 ```
 
-For an older installation, run this directly from its directory. It reads `HAIVE_VERSION` from
-`.env` and uses the same updater image, network, environment and Docker options as the new helper.
+On Windows, use the static PowerShell helper. If it lists several administrators, rerun the
+command with `--user-id <admin-uuid>` for the administrator you want to recover.
+
+```powershell
+.\haive.ps1 recover-admin --email admin@example.com
+```
+
+If your installed helper lacks `recover-admin`, use the fallback for your shell from the install
+directory. The POSIX fallback reads `HAIVE_VERSION` from `.env` and uses the same updater image,
+network, environment and Docker options as the new helper.
 That image must be a release that ships `recover-admin`: on an older `HAIVE_VERSION` the run fails
 with "Cannot find module", so upgrade first, or replace `${HAIVE_VERSION#v}` below with such a
 release's version. The same applies to the PowerShell fallback.
@@ -276,8 +282,7 @@ release's version. The same applies to the PowerShell fallback.
 )
 ```
 
-The PowerShell helper has no recovery subcommand. Its public and channel helpers bind trailing
-arguments differently; use this direct PowerShell fallback from the install directory on Windows:
+Use this PowerShell fallback for older Windows helpers.
 
 ```powershell
 $e = @{}
