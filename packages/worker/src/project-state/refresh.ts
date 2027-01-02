@@ -4,7 +4,7 @@ import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { readRenderContextColumn } from '@haive/shared/project-state';
-import { gitOperationInProgress } from '../repo/git-operation.js';
+import { GitOperationUnreadableError, gitOperationInProgress } from '../repo/git-operation.js';
 import { syncProjectStateFromCheckout } from './sync.js';
 import {
   ProjectStateCheckoutHeldError,
@@ -123,12 +123,15 @@ async function refreshInTurn(
     await setOutboxError(db, repositoryId, NOT_WRITTEN.missing, true);
     return { outcome: 'missing' };
   }
-  if (await gitOperationInProgress(repoPath)) return { outcome: 'held', reason: 'git_operation' };
-
   try {
+    if (await gitOperationInProgress(repoPath)) return { outcome: 'held', reason: 'git_operation' };
     await recoverProjectStateWrite(db, repositoryId, repoPath, expectedCheckout);
   } catch (err) {
-    if (err instanceof ProjectStateRecoveryHeldError) {
+    if (replacementPath !== undefined && err instanceof GitOperationUnreadableError) throw err;
+    if (
+      err instanceof ProjectStateRecoveryHeldError ||
+      err instanceof GitOperationUnreadableError
+    ) {
       await setOutboxError(db, repositoryId, err.message);
       return { outcome: 'held', reason: 'recovery' };
     }

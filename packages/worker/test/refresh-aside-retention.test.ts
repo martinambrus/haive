@@ -31,6 +31,7 @@ vi.mock('../src/repo/clone.js', async (original) => {
     ...real,
     withRootClaim: (_db: unknown, _id: string, run: () => Promise<void>) => run(),
     persistDetection: h.persist,
+    restoreProjectData: vi.fn(async () => {}),
     copyTree: (source: string, dest: string) =>
       h.build ? h.build(source, dest) : real.copyTree(source, dest),
     gitClone: h.clone,
@@ -59,7 +60,6 @@ vi.mock('@haive/shared/fs-safe', async (original) => {
 import { handleRefresh } from './support/repo-preparation.js';
 import { handleRefresh as ownedRefresh, usableCheckout } from '../src/repo/refresh.js';
 import { withRepoJobOwner } from '../src/repo/job-owner.js';
-import { GitOperationUnreadableError } from '../src/repo/git-operation.js';
 
 const exec = promisify(execFile);
 const REPO = '00000000-0000-4000-8000-000000000001';
@@ -160,58 +160,82 @@ describe('rebuild with a pending project-state write', () => {
     expect(await usableCheckout(dest)).toBe('usable');
   });
 
-  it('detaches an ordinary write when HEAD is missing and retains its stage in the aside', async () => {
-    const { stage } = await interruptedWrite();
-    const warn = vi.spyOn(logger, 'warn');
-    await handleRefresh(payload('clone'), db, root, async () => () => {});
-    expect(outbox()).toMatchObject({ writeIntent: null, revision: 2, writtenRevision: 1 });
-    const kept = (await asides())[0]!;
-    expect(await readTextNoFollow(root, `u1/${kept}/${file}`)).toBe('planned');
-    expect(await readTextNoFollow(root, `u1/${kept}/${stage.rel}/0.after`)).toBe('planned');
-    expect(await usableCheckout(dest)).toBe('usable');
-    expect(warn).toHaveBeenCalledWith(
-      {
-        repositoryId: REPO,
-        privateReplacement: null,
-        stage: stage.rel,
-        reason: expect.stringMatching(/git.*unreadable/i),
-      },
-      'abandoned project data write intent cleared before rebuild',
-    );
-  });
+  it.each([
+    { explicit: false, corruptConfig: false },
+    { explicit: true, corruptConfig: false },
+    { explicit: true, corruptConfig: true },
+  ])(
+    'detaches unreadable Git at rename ($explicit, corrupt config=$corruptConfig)',
+    async ({ explicit, corruptConfig }) => {
+      const { stage } = await interruptedWrite();
+      if (corruptConfig) {
+        await cp(path.join(source, '.git/HEAD'), path.join(dest, '.git/HEAD'));
+        await writeFileNoFollow(dest, '.git/config', '[core\n');
+      }
+      const warn = vi.spyOn(logger, 'warn');
+      await handleRefresh(
+        { ...payload('clone'), recoverCheckout: explicit },
+        db,
+        root,
+        async () => () => {},
+      );
+      expect(outbox()).toMatchObject({ writeIntent: null, revision: 2, writtenRevision: 1 });
+      const kept = (await asides())[0]!;
+      expect(await readTextNoFollow(root, `u1/${kept}/${file}`)).toBe('planned');
+      expect(await readTextNoFollow(root, `u1/${kept}/${stage.rel}/0.after`)).toBe('planned');
+      expect(await usableCheckout(dest)).toBe('usable');
+      expect(warn).toHaveBeenCalledWith(
+        {
+          repositoryId: REPO,
+          privateReplacement: null,
+          stage: stage.rel,
+          reason: expect.stringMatching(/git.*unreadable/i),
+        },
+        'abandoned project data write intent cleared before rebuild',
+      );
+    },
+  );
 
-  it('keeps the unreadable Git journal in place if session suspension fails', async () => {
-    const intent = await interruptedWrite();
-    const failure = new Error('session suspension failed');
-    await expect(
-      handleRefresh(payload('clone'), db, root, async () => {
-        throw failure;
-      }),
-    ).rejects.toBe(failure);
-    expect(await asides()).toEqual([]);
-    expect(await readTextNoFollow(dest, file)).toBe('planned');
-    expect(await readTextNoFollow(dest, `${intent.stage.rel}/0.after`)).toBe('planned');
-    expect(outbox().writeIntent).toEqual(intent);
-  });
+  it.each([false, true])(
+    'keeps the journal if suspension fails (explicit=%s)',
+    async (explicit) => {
+      const intent = await interruptedWrite();
+      const failure = new Error('session suspension failed');
+      await expect(
+        handleRefresh({ ...payload('clone'), recoverCheckout: explicit }, db, root, async () => {
+          throw failure;
+        }),
+      ).rejects.toBe(failure);
+      expect(await asides()).toEqual([]);
+      expect(await readTextNoFollow(dest, file)).toBe('planned');
+      expect(await readTextNoFollow(dest, `${intent.stage.rel}/0.after`)).toBe('planned');
+      expect(outbox().writeIntent).toEqual(intent);
+    },
+  );
 
-  it('rolls back the unreadable Git detach if the rename fails', async () => {
+  it.each([false, true])('rolls back detach if rename fails (explicit=%s)', async (explicit) => {
     const intent = await interruptedWrite();
     const failure = new Error('aside rename failed');
     vi.spyOn(fsSafe, 'renameNoFollow').mockRejectedValueOnce(failure);
-    await expect(handleRefresh(payload('clone'), db, root, async () => () => {})).rejects.toBe(
-      failure,
-    );
+    await expect(
+      handleRefresh(
+        { ...payload('clone'), recoverCheckout: explicit },
+        db,
+        root,
+        async () => () => {},
+      ),
+    ).rejects.toBe(failure);
     expect(await asides()).toEqual([]);
     expect(await readTextNoFollow(dest, file)).toBe('planned');
     expect(outbox().writeIntent).toEqual(intent);
   });
 
-  it('refuses to detach a different intent after unreadable Git blocked recovery', async () => {
+  it.each([false, true])('refuses a replaced intent (explicit=%s)', async (explicit) => {
     const intent = await interruptedWrite();
     const next = { ...intent, id: 'replacement' };
     let beforeSwap: unknown;
     await expect(
-      handleRefresh(payload('clone'), db, root, async () => {
+      handleRefresh({ ...payload('clone'), recoverCheckout: explicit }, db, root, async () => {
         beforeSwap = outbox().writeIntent;
         await db
           .update(schema.projectStateOutbox)
@@ -256,27 +280,22 @@ describe('rebuild with a pending project-state write', () => {
     );
   });
 
-  it.each(['missing HEAD', 'stranded stage'])(
-    'explicit recovery still refuses a %s',
-    async (fault) => {
-      const intent =
-        fault === 'missing HEAD' ? await interruptedWrite() : await strandWriteInAside();
-      const suspend = vi.fn(async () => () => {});
-      await expect(
-        handleRefresh({ ...payload('clone'), recoverCheckout: true }, db, root, suspend),
-      ).rejects.toMatchObject({
-        message: expect.stringMatching(
-          /pending project data write could not be recovered.*Nothing was moved/,
-        ),
-        cause:
-          fault === 'missing HEAD' ? expect.any(GitOperationUnreadableError) : expect.any(Error),
-      });
-      expect(suspend).not.toHaveBeenCalled();
-      expect(await asides()).toEqual(fault === 'missing HEAD' ? [] : [oldName]);
-      expect(outbox().writeIntent).toEqual(intent);
-      expect(await readTextNoFollow(dest, file)).toBe('planned');
-    },
-  );
+  it('explicit recovery still refuses a stranded stage', async () => {
+    const intent = await strandWriteInAside();
+    const suspend = vi.fn(async () => () => {});
+    await expect(
+      handleRefresh({ ...payload('clone'), recoverCheckout: true }, db, root, suspend),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /pending project data write could not be recovered.*Nothing was moved/,
+      ),
+      cause: expect.any(Error),
+    });
+    expect(suspend).not.toHaveBeenCalled();
+    expect(await asides()).toEqual([oldName]);
+    expect(outbox().writeIntent).toEqual(intent);
+    expect(await readTextNoFollow(dest, file)).toBe('planned');
+  });
 
   it.each(['foreign edit', 'missing image'])('refuses before suspension on a %s', async (fault) => {
     const intent = await interruptedWrite();

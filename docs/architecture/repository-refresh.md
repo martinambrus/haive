@@ -114,8 +114,8 @@ An intent naming an abandoned private replacement (a stopped earlier restore), o
 checkout at all, is cleared; no tree or journal image is deleted. An older unmarked intent with a
 recorded journal stage is classified by whether that stage is present under the current checkout.
 Both rebuilds must recover the remaining writes in place before moving the checkout, except
-that an ordinary rebuild may detach a write and keep its files when Git state is unreadable
-or a marked intent's recorded stage is absent from the checkout. If unreadable Git state prevented
+that either rebuild may detach a write and keep its files when Git state is unreadable, and only
+an ordinary rebuild may do so when a marked intent's recorded stage is absent from the checkout. If unreadable Git state prevented
 recovery, the move transaction requires the same intent ID and clears the intent just before the
 rename. A failed rename rolls back that change so recovery can resume after an in-place Git repair.
 Otherwise the move transaction re-checks that no intent appeared. The private
