@@ -6,7 +6,11 @@ import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { StepSupersededError, updateOwnedStep } from '../../step-ownership.js';
-import { describeChanges, readUncommittedChanges } from '../../../repo/worktree-changes.js';
+import {
+  describeChanges,
+  readUncommittedChanges,
+  worktreeGone,
+} from '../../../repo/worktree-changes.js';
 import { findWorktreePathClaimant } from '../../../repo/worktree-claims.js';
 import { removeWorktreeDir } from '../../../repo/worktree-remove.js';
 import { submoduleHistoryAtRisk } from '../../../repo/submodule-history.js';
@@ -210,6 +214,7 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
     const keepWorktree = async (message: string): Promise<PrWaitApply> => {
       await assertWorktreeRestored(ctx.db, ctx.taskId, null, {
         finishingTask: true,
+        workspaceGone: d.worktreePath ? await worktreeGone(d.worktreePath) : false,
         withoutRemoval: true,
         status: 'failed',
       });
@@ -247,7 +252,7 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
       ctx.db,
       ctx.taskId,
       splitWorktreePath(d.worktreePath),
-      { finishingTask: true, status: 'failed' },
+      { finishingTask: true, workspaceGone: await worktreeGone(d.worktreePath), status: 'failed' },
     ).catch(keptForSharer);
     if (kept) {
       ctx.logger.warn({ worktreePath: d.worktreePath }, kept.message);

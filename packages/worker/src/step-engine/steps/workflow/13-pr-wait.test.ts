@@ -272,6 +272,8 @@ describe('PR wait detection and finalization review', () => {
         eventType: 'ddev.database.restore',
         payload: { snapshot: 'haive-pre-rename-' + ctx.taskId + '-saved' },
       });
+      // These cases model a present or unreadable tree; the real removed-tree control is below.
+      const gone = vi.spyOn(changes, 'worktreeGone').mockResolvedValue(false);
       const read = vi
         .spyOn(changes, 'readUncommittedChanges')
         .mockResolvedValue(
@@ -294,6 +296,7 @@ describe('PR wait detection and finalization review', () => {
           /^This task cannot finish.*restore is owed.*Choose Restore.*Discard rename restore.*Retry this step\.$/,
         );
       } finally {
+        gone.mockRestore();
         read.mockRestore();
         risk.mockRestore();
       }
@@ -555,6 +558,39 @@ describe('finalize: the worktree (real git)', () => {
       await rm(parent, { recursive: true, force: true });
     }
   });
+
+  it.each([true, false])(
+    'uses Cancel guidance for a removed workspace (pending PR: %s)',
+    async (pending) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        await git(parent, ['worktree', 'remove', '--force', wt]);
+        const ctx = finalizeCtx(parent);
+        vi.spyOn(ctx.db.query.taskEvents, 'findFirst').mockResolvedValue({
+          id: 'owed',
+          payload: { snapshot: 'haive-pre-rename-' + ctx.taskId + '-saved' },
+        } as never);
+        await expect(
+          prWaitStep.apply(ctx, {
+            detected: {
+              pending,
+              prUrl: null,
+              prProvider: null,
+              finalizeMode: 'auto',
+              worktreePath: wt,
+              branchName: 'feature/x',
+              ragUsage: { queries: [], runs: [] },
+            },
+            formValues: {},
+            iteration: 0,
+            previousIterations: [],
+          }),
+        ).rejects.toThrow(/workspace is no longer.*Choose Cancel.*Discard rename restore/);
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('removes a clean worktree and keeps its branch, as it always did', async () => {
     const { parent, wt } = await setupWorktree();
