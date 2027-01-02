@@ -267,6 +267,17 @@ function cases(lang, installs) {
     }
   }
   if (ps1) {
+    for (const name of ['HAIVE_REGISTRY', 'HAIVE_VERSION']) {
+      add(
+        `management: ps1: recover-admin refuses a missing ${name} before docker`,
+        [{ install: publicKey, script: 'candidate', args: RECOVER, set: { [name]: undefined } }],
+        ([result]) => {
+          assert.equal(result.status, 1);
+          assert.ok(result.output.includes(name) && result.output.includes('.env'));
+          assert.deepEqual(result.calls, []);
+        },
+      );
+    }
     add(
       'management: ps1: recover-admin returns the docker exit code',
       [{ install: publicKey, script: 'candidate', args: RECOVER, env: { STUB_EXIT: '7' } }],

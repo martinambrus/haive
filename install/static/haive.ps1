@@ -115,6 +115,8 @@ switch ($Command) {
     if (-not $network) { $network = "$id-network" }
     $registry = Read-Value $dotEnv 'HAIVE_REGISTRY'
     $v = (Read-Value $dotEnv 'HAIVE_VERSION') -creplace '^v',''
+    if (-not $registry) { Write-Host 'Set HAIVE_REGISTRY in .env before running recover-admin.'; exit 1 }
+    if (-not $v) { Write-Host 'Set HAIVE_VERSION in .env before running recover-admin.'; exit 1 }
     # The temporary password must never reach the container log.
     $dargs = @(
       'run','--rm','--log-driver','none','-i',
