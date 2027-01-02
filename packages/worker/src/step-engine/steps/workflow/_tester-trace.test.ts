@@ -66,7 +66,7 @@ describe('08a tester trace', () => {
 
   it('strips bidi and invisible controls before scrubbing and clipping every label', () => {
     const hidden =
-      '\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u200c\u200d\u200e\u200f\ufeff';
+      '\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u200c\u200d\u200e\u200f\ufeff\u061c\u2060\u00ad';
     const input = report({
       action: 'cl' + hidden + 'ick',
       target: 'Sa' + hidden + 've',
@@ -93,7 +93,7 @@ describe('08a tester trace', () => {
           action: CREDENTIAL_WITHHELD.slice(0, 5),
           target: '👀o',
           result: CREDENTIAL_WITHHELD.slice(0, 7),
-          screenshot: '🖼️x',
+          screenshot: '🖼x.',
         },
       ],
     );
