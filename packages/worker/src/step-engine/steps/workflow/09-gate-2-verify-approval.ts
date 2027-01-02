@@ -235,6 +235,7 @@ interface VerifyGateDetect {
   /** Phase 5b test management summary line (null when the step didn't run). */
   testManagement: {
     line: string;
+    testerNotes?: string;
     testsPassed: boolean | null;
     /** A missing report qualifies the file list independently of the run verdict. */
     incomplete?: true;
@@ -852,7 +853,22 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       const summary = incomplete
         ? `The test report could not be read. Some changed tests may have been missed. (${runState})`
         : `${counts}; ${runState}`;
+      // A fixer can delete a case inside an updated file. Keep its reason even if
+      // a later pass replaces the final notes or no whole file was deleted.
+      const notes: string[] = [];
+      if (
+        'iterations' in phase5b &&
+        phase5b.producer.stepId === '08b-test-management' &&
+        phase5b.producer.status === 'done'
+      ) {
+        for (const [index, entry] of (phase5b.iterations ?? []).entries()) {
+          const note = (entry as { applyOutput?: { notes?: unknown } } | null)?.applyOutput?.notes;
+          if (typeof note === 'string' && note.trim() && (index > 0 || p5.testsDeleted?.length))
+            notes.push(`Pass ${index}: ${excerptDiagnosis(note, 600, false)}`);
+        }
+      }
       testManagement = {
+        ...(notes.length ? { testerNotes: checkOutputExcerpt(notes.join('\n\n')) } : {}),
         line: `Test management (${p5.action}): ${summary}`,
         testsPassed: p5.testsPassed ?? null,
         ...(incomplete ? { incomplete: true } : {}),
@@ -1487,6 +1503,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         label: 'Test management',
         status,
         statusLabel,
+        ...(tm.testerNotes ? { body: fenced(tm.testerNotes), defaultOpen: false } : {}),
         detail: tm.line.replace(/^Test management[^:]*:\s*/, ''),
       });
     }

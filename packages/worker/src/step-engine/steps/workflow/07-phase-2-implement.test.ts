@@ -884,6 +884,19 @@ describe('phase2ImplementStep person round needs the mark in the detect output',
     );
   });
 
+  it('forbids hiding a failure outside the evidence fence', () => {
+    const text = prompt({ fixMarked: true, fixIsHuman: false });
+    for (const rule of [
+      'Never skip a test, add a fixed wait, add a retry, or rerun until green',
+      'If you cannot find the root cause, say so in your reply and include the evidence',
+      'Delete a test only with a written reason',
+    ]) {
+      expect(text).toContain(rule);
+      const before = text.slice(0, text.indexOf(rule));
+      expect(before.split(UNTRUSTED_OPEN)).toHaveLength(before.split(UNTRUSTED_CLOSE).length);
+    }
+  });
+
   const STRONGER_TEST =
     'Where a review finding asks for a stronger test (one that cannot fail, or only checks that nothing\nwas thrown), strengthening it is not weakening it: make it assert the approved behaviour.';
 

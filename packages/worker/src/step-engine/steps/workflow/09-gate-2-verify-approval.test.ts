@@ -2425,6 +2425,38 @@ describe('gate-2 verification results read from 08', () => {
     },
   );
 
+  it('shows a written deletion reason even after a later tester pass', async () => {
+    const output = {
+      action: 'manage',
+      testsDeleted: ['old.test.ts'],
+      testsCreated: [],
+      testsUpdated: ['new.test.ts'],
+      testsPassed: true,
+      notes: 'fixed setup',
+    };
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) =>
+      selectorId(id) === '08b-test-management'
+        ? {
+            output,
+            iterations: [
+              {
+                applyOutput: {
+                  ...output,
+                  notes: 'Deleted old.test.ts because the approved spec removed login.',
+                },
+              },
+              { applyOutput: output },
+            ],
+          }
+        : null,
+    );
+    const detected = await gate2VerifyApprovalStep.detect!(ctx);
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    expect(form.statusSummary?.find((r) => r.label === 'Test management')?.body).toContain(
+      'Deleted old.test.ts because the approved spec removed login.',
+    );
+  });
+
   it.each([
     [null, [], true, 'warn', 'reject'],
     [true, ['a.test.ts'], true, 'warn', 'reject'],
