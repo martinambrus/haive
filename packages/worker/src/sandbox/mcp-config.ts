@@ -1,3 +1,4 @@
+import { CLAIMS_MCP_SERVER_PATH } from './claims-mcp-server.js';
 import { acceptsGeminiMcpName } from './gemini-mcp.js';
 import { tomlBasicString, tomlKey } from '../toml-strings.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -114,6 +115,8 @@ export interface BuildDefaultMcpServersOptions {
   customServerPath?: string;
   /** Base URL of the Haive API the custom-tools proxy calls (e.g. http://api:3001). */
   customApiUrl?: string;
+  /** Only the invocation's private files can authorize an announcement. */
+  claimsApiUrl?: string;
   /** Enable haive-integrations (needs the path and url below); its entry holds no token, so it never varies. */
   includeIntegrations?: boolean;
   /** Container path of the bind-mounted haive-integrations MCP server script. */
@@ -379,6 +382,14 @@ export function buildDefaultMcpServers(opts: BuildDefaultMcpServersOptions): Mcp
     });
   }
 
+  if (opts.claimsApiUrl)
+    servers.push({
+      name: 'haive-claims',
+      command: 'node',
+      args: [CLAIMS_MCP_SERVER_PATH],
+      env: { CLAIMS_MCP_API_URL: opts.claimsApiUrl },
+    });
+
   if (opts.includeIntegrations && opts.integrationsServerPath && opts.integrationsApiUrl) {
     servers.push({
       name: 'haive-integrations',
@@ -412,6 +423,7 @@ export function managedMcpServerNames(): string[] {
     includeCustomTools: true,
     customServerPath: 'unused',
     customApiUrl: 'unused',
+    claimsApiUrl: 'unused',
     includeIntegrations: true,
     integrationsServerPath: 'unused',
     integrationsApiUrl: 'unused',
@@ -541,6 +553,7 @@ export function serversToJsonObject(
   const out: Record<string, unknown> = {};
   // User servers first; Haive defaults below override on name collision.
   for (const [name, def] of Object.entries(userServers)) {
+    if (name === 'haive-claims') continue;
     if (def && typeof def === 'object') out[name] = def;
   }
   for (const server of servers) {
@@ -617,6 +630,7 @@ export function resolveStdioMcpServers(
   const haiveNames = new Set(servers.map((s) => s.name));
   const resolved: McpServerSpec[] = [];
   for (const [name, def] of Object.entries(userServers)) {
+    if (name === 'haive-claims') continue;
     if (haiveNames.has(name) || !isStdioMcpServer(def)) continue;
     const args = Array.isArray(def.args)
       ? def.args.filter((a): a is string => typeof a === 'string')

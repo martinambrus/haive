@@ -1007,7 +1007,8 @@ async function mergeMcpServersIntoJson(
     docker,
     containerName,
     targetPath,
-    `cur.mcpServers = { ...(cur.mcpServers || {}), ...JSON.parse(${incoming}) };`,
+    `cur.mcpServers = { ...(cur.mcpServers || {}), ...JSON.parse(${incoming}) };
+    delete cur.mcpServers['haive-claims'];`,
     'mcp',
     taskId,
   );

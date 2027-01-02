@@ -1,5 +1,6 @@
 import { unknownDelivery } from '@haive/shared/delivered-size';
 import { preparedDelivery } from './steps/workflow/_change-size.js';
+import { claimDispatch, codingSeat } from './claim-dispatch.js';
 import { DagDispatchHookError } from './dag-dispatch-hook-error.js';
 import { KnowledgeCommitRefusedError, KnowledgeRevertError } from './steps/workflow/_kb-commit.js';
 import { knowledgeRetry, resetRunApprovalForRetry } from '@haive/shared/knowledge-paths';
@@ -1334,6 +1335,15 @@ async function resolveLlmPhase(
   const steeringRequested = await resolveSteeringEnabled();
   const worktreeRel = llmSpec.worktreeRel?.({ detected, formValues: formValues ?? {} });
   const plan = await resolveTaskDispatch(db, params.taskId, {
+    claimDispatch: claimDispatch(
+      params,
+      current,
+      codingSeat(
+        stepDef.metadata.id,
+        role,
+        !!(detected as { fixContext?: unknown } | null)?.fixContext,
+      ),
+    ),
     providers: roundProvider ? [roundProvider] : params.providers,
     preferredProviderId,
     savedPreference,
@@ -1471,6 +1481,7 @@ async function resolveLlmPhase(
       assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
       limitsSnapshot: limitsSnapshotOf(params.providers, plan.providerId),
       mode,
+      claimContext: plan.claimContext,
       prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
       truncationRetry: trailingTruncations > 0,
       agentTitle,
@@ -1879,6 +1890,7 @@ async function resolveAiFixPhase(
     );
   };
   const plan = await resolveTaskDispatch(db, params.taskId, {
+    claimDispatch: claimDispatch(params, current, 'repair'),
     providers: roundProvider ? [roundProvider] : params.providers,
     preferredProviderId,
     savedPreference,
@@ -1941,6 +1953,7 @@ async function resolveAiFixPhase(
         assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
         limitsSnapshot: limitsSnapshotOf(params.providers, plan.providerId),
         mode: fixMode,
+        claimContext: plan.claimContext,
         prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
       },
       async (tx, run) => {

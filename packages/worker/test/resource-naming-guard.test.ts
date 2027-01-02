@@ -61,7 +61,7 @@ const NOT_A_RESOURCE = [
   // resource namespace; their task UUID supplies the isolation.
   /haive-(?:task|rag|mcp|chrome-mcp-proxy|price-sync|runtime-tools|worker|data|ide-ensure|api-|access-|migrated-|import-|pre-migrate|pre-rename)/,
   // An MCP server name, and the files beside its script: a CLI and the stats module read them.
-  /haive-(?:custom|integrations|serena)\b/,
+  /haive-(?:custom|integrations|claims|serena)\b/,
   // The MCP server namespace prefix (`HAIVE_MCP_NAME_PREFIX`, `@haive/shared/stats`): a key in a
   // CLI's own config that terminal cleanup matches, written once there and never a Docker filter.
   /^haive-$/,
@@ -130,7 +130,9 @@ describe('the MCP server names Haive wires', () => {
     names.filter((name) => !NOT_A_RESOURCE.some((re) => re.test(name)));
 
   it('[W6] are on the allow-list, haive-integrations and the files beside its script among them', () => {
-    expect(flagged(['haive-custom', 'haive-integrations', 'haive-integrations-mcp'])).toEqual([]);
+    expect(
+      flagged(['haive-claims', 'haive-custom', 'haive-integrations', 'haive-integrations-mcp']),
+    ).toEqual([]);
   });
 
   it('[W6] are not a blanket pass: a name on no list is flagged', () => {

@@ -264,3 +264,36 @@ describe('resolveTaskDispatch carries the custom tool names into the surface', (
     expect(plan.effectivePrompt).not.toContain('haive-custom');
   });
 });
+
+it('only advertises and stamps on a selected MCP adapter without changing selection', () => {
+  const claims = {
+    version: 1,
+    canSend: true,
+    canReceive: false,
+    inboundExposed: false,
+    userId: 'u',
+    repositoryId: 'r',
+    seat: 'issue',
+    epoch: 0,
+    stepGeneration: 0,
+    claimedAt: 'tenure',
+  } as const;
+  const plain = { ...surface(), userServers: { 'haive-claims': { command: 'impostor' } } };
+  const request = { input: prompt, invokeOpts: {}, mcpSurface: { ...plain, claims } };
+  const amp = resolveDispatch({
+    ...request,
+    providers: [AMP, CLAUDE],
+    preferredProviderId: AMP.id,
+  });
+  expect(amp.providerName).toBe('amp');
+  expect(amp.claimContext).toBeUndefined();
+  expect(amp.effectivePrompt).not.toContain('haive-claims');
+  const active = resolveDispatch({ ...request, providers: [CLAUDE] });
+  expect(active.claimContext).toEqual(claims);
+  expect(active.effectivePrompt?.match(/haive-claims/g)).toHaveLength(1);
+  expect(active.effectivePrompt).toContain('`announce`');
+  expect(JSON.stringify(active.invocation)).not.toContain('inboundExposed');
+  const off = resolveDispatch({ ...request, providers: [CLAUDE], mcpSurface: plain });
+  expect(off.effectivePrompt).not.toContain('haive-claims');
+  expect(off.claimContext).toBeUndefined();
+});

@@ -1,3 +1,4 @@
+import { claimDispatch } from './claim-dispatch.js';
 import { TaskCancelledError } from '@haive/shared/step';
 import { DagDispatchHookError } from './dag-dispatch-hook-error.js';
 import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
@@ -1815,6 +1816,11 @@ async function prepareReviewAgent(
     ? `${augmentedPrompt}\n\n${TRUNCATION_RETRY_NOTICE}`
     : augmentedPrompt;
   const plan = await resolveTaskDispatch(ra.db, ra.taskId, {
+    claimDispatch: claimDispatch(
+      ra.params,
+      ra.current,
+      role === 'coder' ? 'review-fix' : undefined,
+    ),
     providers: ra.providers,
     preferredProviderId: preferred,
     savedPreference,
@@ -1869,6 +1875,7 @@ async function spawnReviewAgent(
   const { id: invId } = await insertOwnedRun(ra.db, ra.current.id, {
     taskId: ra.taskId,
     taskStepId: ra.current.id,
+    claimContext: plan.claimContext,
     cliProviderId: plan.providerId,
     effort: plan.effort ?? null,
     assignedAgentIds: invocation.spec.assignedAgentIds ?? [],
@@ -4009,6 +4016,7 @@ export async function resolveDagPhase(
           : augmentedPrompt;
         const worktreeRel = issueWorktreeRel(issue);
         const planDispatch = await resolveTaskDispatch(db, params.taskId, {
+          claimDispatch: claimDispatch(params, current, 'issue'),
           providers,
           preferredProviderId: preferred,
           savedPreference,
@@ -4045,6 +4053,7 @@ export async function resolveDagPhase(
           {
             taskId: ctx.taskId,
             taskStepId: current.id,
+            claimContext: planDispatch.claimContext,
             cliProviderId: planDispatch.providerId,
             effort: planDispatch.effort ?? null,
             assignedAgentIds: planDispatch.invocation?.spec.assignedAgentIds ?? [],

@@ -1,3 +1,4 @@
+import type { ClaimContext, ClaimDispatch } from '@haive/shared/task-claims';
 import {
   assertMuseCodeDispatchAvailable,
   MuseCodeUnavailableError,
@@ -174,6 +175,7 @@ export interface SavedPreferenceSource {
 }
 
 export interface DispatchPlan {
+  claimContext?: ClaimContext;
   mode: DispatchMode;
   providerId: string | null;
   providerName: string | null;
@@ -198,6 +200,7 @@ export interface DispatchPlan {
 }
 
 export interface DispatchRequest {
+  claimDispatch?: ClaimDispatch;
   snapshotRef?: CommittedSnapshotRef | null;
   baseSnapshotRef?: CommittedSnapshotRef | null;
   promptBudget?: {
@@ -527,6 +530,7 @@ async function resolveTaskDispatchOnTree(
           req.toolProfile === 'rag_only',
           req.customTools,
           req.integrations,
+          req.input.kind === 'prompt' ? req.claimDispatch : undefined,
         ),
     resolveGlobalKbContext(db, taskId, {
       houseRules: houseRules !== undefined,
@@ -542,6 +546,8 @@ async function resolveTaskDispatchOnTree(
       resolveFacets,
     }),
   ]);
+  // Retry with AI may repair a coding step only in its own worktree.
+  if (mcpSurface.claims?.seat === 'repair' && !worktreeGitBoundary) delete mcpSurface.claims;
   const appServesOtherTree =
     isReachableApp(appReach) &&
     (snapshotWorkspace !== null ||
@@ -1312,6 +1318,9 @@ function buildCliSidePlan(
       adapter,
       provider,
       invocation: { kind: 'cli', spec },
+      ...(adapter.supportsMcp && req.mcpSurface?.claims && !req.mcpSurface.ragOnly
+        ? { claimContext: req.mcpSurface.claims }
+        : {}),
       effectivePrompt,
       // Same invokeOpts the spec was built from, so the recorded level is the one the CLI got.
       effort: adapter.effortDecision(provider, { ...invokeOpts, steeringMode }),

@@ -1,3 +1,10 @@
+import { announcementTool, canMountClaims } from '@haive/shared/task-claims';
+import {
+  CLAIMS_MCP_SERVER_JS,
+  CLAIMS_MCP_SERVER_PATH,
+  CLAIMS_MCP_TOKEN_PATH,
+  CLAIMS_MCP_TOOLS_PATH,
+} from '../../sandbox/claims-mcp-server.js';
 import { appendInvocationStepWarning } from '../../step-engine/step-ownership.js';
 import { codexMcpInventory } from '../../sandbox/codex-mcp.js';
 import { enqueueClaimParkPoll } from '@haive/shared/task-claims';
@@ -348,16 +355,12 @@ const integrationsUnwired = (cause: string): Error =>
   );
 
 /** The haive-integrations script and this run's token as sandbox files; null for a run whose invocation carries no stamp, and throws when a stamped one cannot be wired. */
-async function resolveIntegrationsFiles(
-  db: Database,
+function resolveIntegrationsFiles(
+  integrations: unknown,
   taskId: string,
   run: Pick<CustomRun, 'invocationId' | 'taskStepId' | 'timeoutMs'>,
-): Promise<SandboxExtraFile[] | null> {
-  const invocation = await db.query.cliInvocations.findFirst({
-    where: eq(schema.cliInvocations.id, run.invocationId),
-    columns: { integrations: true },
-  });
-  if (parseIntegrationBindings(invocation?.integrations).length === 0) return null;
+): SandboxExtraFile[] | null {
+  if (parseIntegrationBindings(integrations).length === 0) return null;
   const secret = process.env.CONFIG_ENCRYPTION_KEY;
   if (!secret) {
     throw integrationsUnwired(
@@ -439,8 +442,46 @@ export async function resolveMcpExtraFiles(
   );
   const customFiles =
     run && surface.custom ? await resolveCustomFiles(db, taskId, run, surface.custom) : null;
+  const invocation =
+    run && !ragOnly
+      ? await db.query.cliInvocations.findFirst({
+          where: eq(schema.cliInvocations.id, run.invocationId),
+          columns: { integrations: true, claimContext: true },
+        })
+      : undefined;
   const integrationsFiles =
-    run && !ragOnly ? await resolveIntegrationsFiles(db, taskId, run) : null;
+    run && !ragOnly ? resolveIntegrationsFiles(invocation?.integrations, taskId, run) : null;
+  const secret = process.env.CONFIG_ENCRYPTION_KEY;
+  const caller = run?.taskStepId
+    ? { taskId, taskStepId: run.taskStepId, cliInvocationId: run.invocationId }
+    : null;
+  const claimsFiles: SandboxExtraFile[] = [];
+  if (
+    invocation?.claimContext &&
+    caller &&
+    secret &&
+    hasRepo &&
+    (workspaceKind === 'worktree' || workspaceKind === 'repository') &&
+    cliAdapterRegistry.has(providerName) &&
+    cliAdapterRegistry.get(providerName).supportsMcp &&
+    (await canMountClaims(db, caller, invocation.claimContext, hasWorktree))
+  ) {
+    // Sign only at launch. A file inventory can be serialized without carrying the bearer.
+    claimsFiles.push(
+      { containerPath: CLAIMS_MCP_SERVER_PATH, content: CLAIMS_MCP_SERVER_JS },
+      { containerPath: CLAIMS_MCP_TOOLS_PATH, content: JSON.stringify(announcementTool) },
+      {
+        containerPath: CLAIMS_MCP_TOKEN_PATH,
+        content: '',
+        private: true,
+        stdinToken: () =>
+          signTaskToken(
+            { aud: 'claims-mcp', ...caller, ...runTokenLifetime(run?.timeoutMs) },
+            secret,
+          ),
+      },
+    );
+  }
 
   const serenaDeclared = await resolveSerenaNavigation(db, {
     taskId,
@@ -562,6 +603,7 @@ export async function resolveMcpExtraFiles(
     includeCustomTools: customFiles !== null,
     customServerPath: CUSTOM_MCP_SERVER_PATH,
     customApiUrl: surface.custom?.apiUrl,
+    claimsApiUrl: claimsFiles.length ? internalApiUrl() : undefined,
     includeIntegrations: integrationsFiles !== null,
     integrationsServerPath: INTEGRATIONS_MCP_SERVER_PATH,
     integrationsApiUrl: internalApiUrl(),
@@ -628,6 +670,7 @@ export async function resolveMcpExtraFiles(
     ...ddevFiles,
     ...chromeFiles,
     ...(customFiles ?? []),
+    ...claimsFiles,
     ...(integrationsFiles ?? []),
   ];
 

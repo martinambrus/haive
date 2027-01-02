@@ -1,3 +1,4 @@
+import { CLAIMS_MCP_TOKEN_DIR, CLAIMS_MCP_TOKEN_PATH } from './claims-mcp-server.js';
 import { readCapturedLog, type CaptureLogLimits } from './captured-log.js';
 import { privateHomeCopyPrelude, codexCredentialLinksPrelude } from './private-home-preparation.js';
 import { releaseCodexClaim, refreshCodexCredentials } from './codex-credentials.js';
@@ -74,6 +75,8 @@ export interface SandboxExtraFile {
   rootOwned?: boolean;
   /** Secret-bearing per-process policy: private parent, sandbox-readable file only. */
   private?: boolean;
+  /** Mint the invocation token only after admission. Its bytes never enter the wrappers volume. */
+  stdinToken?: () => string;
 }
 
 /**
@@ -148,7 +151,7 @@ export interface SandboxRunSpec extends ExecutionControl {
   wrapperContent?: string | null;
   /** Shell run first in an outer `sh`, which then execs the command (or the wrapper) unchanged. */
   prelude?: string;
-  /** Files to inject into the container via bind-mount from the wrappers volume. */
+  /** The private token uses stdin and tmpfs. Other extra files use wrappers volume subpaths. */
   extraFiles?: SandboxExtraFile[];
   timeoutMs?: number;
   onStdoutChunk?: (chunk: string) => void;
@@ -335,6 +338,7 @@ export async function runInSandbox(
   let wrapperId: string | null = null;
   let wrapperWorkerPath: string | null = null;
   let resolvedCommand = spec.command;
+  let stdinToken: (() => string) | undefined;
   let gateway: EgressGateway | null = null;
   const extraFileDirs: { path: string; private: boolean }[] = [];
   let captureHostDir: string | null = null;
@@ -397,6 +401,18 @@ export async function runInSandbox(
       const deduped = dedupeExtraFilesByPath(spec.extraFiles);
       for (let i = 0; i < deduped.length; i++) {
         const ef = deduped[i]!;
+        if (ef.stdinToken) {
+          if (resources || ef.containerPath !== CLAIMS_MCP_TOKEN_PATH || !ef.private || ef.content)
+            throw new Error('Invalid private token mount');
+          stdinToken = ef.stdinToken;
+          mounts.push({
+            source: '',
+            target: CLAIMS_MCP_TOKEN_DIR,
+            tmpfs: true,
+            tmpfsSizeBytes: 65536,
+          });
+          continue;
+        }
         const efId = randomUUID();
         const efDir = join(workerRoot, efId);
         const efHostPath = join(efDir, `extra-${i}`);
@@ -544,13 +560,27 @@ export async function runInSandbox(
     // Build the native reconciliation only after admission has completed. API-key homes
     // carry no subscription login and cannot rotate a shared refresh token.
     codexAdmitted ||= (options.extraMounts ?? []).some((m) => m.codexLogin?.apiKey);
+    // Consume exactly one line before any CLI or provider prelude can read stdin.
+    // The subshell keeps the restrictive umask and token variable local to this write.
+    const tokenLine = stdinToken ? stdinToken() + '\n' : '';
     const prelude =
-      expandPrivateCopies(mounts, codexAdmitted, resolvedCommand).seed + (spec.prelude ?? '');
+      (stdinToken
+        ? `(set +x; umask 077; IFS= read -r bearer && printf '%s' "$bearer" > ${CLAIMS_MCP_TOKEN_PATH}) || exit 1\n`
+        : '') +
+      expandPrivateCopies(mounts, codexAdmitted, resolvedCommand).seed +
+      (spec.prelude ?? '');
     const ownedName = resources ? await resources.containers.reserve('cli') : undefined;
     const result = await runner.run({
       image,
       cmd: prelude
-        ? ['sh', '-c', `${prelude}exec "$@"`, 'sh', resolvedCommand, ...spec.args]
+        ? [
+            stdinToken ? '/bin/sh' : 'sh',
+            '-c',
+            `${prelude}exec "$@"`,
+            'sh',
+            resolvedCommand,
+            ...spec.args,
+          ]
         : [resolvedCommand, ...spec.args],
       env,
       ...(spec.privateEnvNames?.length ? { privateEnvNames: spec.privateEnvNames } : {}),
@@ -610,8 +640,10 @@ export async function runInSandbox(
       onStderrChunk: spec.onStderrChunk,
       signal: spec.signal,
       interactive: spec.interactive,
-      stdinInitial: spec.stdinInitial,
-      stdinPrompt: spec.stdinPrompt,
+      stdinInitial:
+        tokenLine && spec.interactive ? tokenLine + (spec.stdinInitial ?? '') : spec.stdinInitial,
+      stdinPrompt:
+        tokenLine && !spec.interactive ? tokenLine + (spec.stdinPrompt ?? '') : spec.stdinPrompt,
       onStdinWritable: spec.onStdinWritable,
       guardCreate: spec.createFence,
     });

@@ -72,7 +72,10 @@ it.each([false, true])(
     mkdirSync(source);
     mkdirSync(bin);
     // The fake CLI owns its config format, just as Codex owns TOML in production.
-    const inherited = JSON.stringify({ theme: 'dark', servers: { git: {}, stale: {} } });
+    const inherited = JSON.stringify({
+      theme: 'dark',
+      servers: { git: {}, stale: {}, 'haive-claims': {} },
+    });
     writeFileSync(join(source, 'config.toml'), inherited);
     writeFileSync(
       join(bin, 'codex'),
