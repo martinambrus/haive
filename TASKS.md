@@ -176,7 +176,7 @@ Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` sw
 
 ### T1098 · Parked audit bundle: run app index refresh after a landed commit
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:44Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:44Z · in review #2032 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T595 item 1 (an index-refresh failure after a landed run-app commit fails the step, and the Retry that recognises the landed commit skips the refresh, so it is never repaired; waited for #2010, which touched the same files).
 
