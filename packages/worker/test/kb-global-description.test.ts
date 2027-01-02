@@ -281,6 +281,35 @@ describe('08 global entries and descriptions', () => {
     expect(await readFile(path.join(kb, 'ARCHITECTURE.md'), 'utf8')).toMatch(/^# second/i);
   });
 
+  it('bounds INDEX rows and skips front matter and commented headings', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(
+      path.join(kb, 'short.md'),
+      [
+        '---',
+        '# YAML',
+        '---',
+        '# One',
+        '<!--',
+        '# Hidden',
+        '-->',
+        '# Two',
+        '# Three',
+        '# Four',
+        '# Five',
+        '# Six',
+      ].join('\r\n'),
+    );
+    await writeFile(path.join(kb, 'long.md'), '# ' + 'x'.repeat(200));
+    await apply({});
+    const rows = (await readFile(path.join(kb, 'INDEX.md'), 'utf8')).split('\n');
+    expect(rows).toContain('- short.md - One · Two · Three · Four · Five');
+    const long = rows.find((row) => row.startsWith('- long.md - '));
+    expect(long).toHaveLength(200);
+    expect(long).toMatch(/…$/);
+  });
+
   it('saves the selected topic locally when global promotion returns null', async () => {
     h.promote.mockResolvedValueOnce(null);
     const out = await apply({ entries: [entry()] });

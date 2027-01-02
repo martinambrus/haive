@@ -262,16 +262,27 @@ async function readReadmeExcerpt(repoPath: string): Promise<string | null> {
   return null;
 }
 
+const INDEX_HEADING_LIMIT = 5;
+const INDEX_ROW_LIMIT = 200;
+
 // A local page can hold several failed promotions. Keep a single index row
-// for the path and list each distinct title, excluding examples inside fences.
-function indexTitle(text: string): string {
+// for the path and list distinct titles, excluding metadata and examples.
+function indexTitle(text: string, headingLimit = INDEX_HEADING_LIMIT): string {
   const lines = text.split(/\r?\n/);
+  if (lines[0]?.trim() === '---') {
+    const end = lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(line));
+    if (end > 0) lines.splice(0, end + 1);
+  }
   const fenced = fencedLines(lines);
   const titles = new Set<string>();
+  let inComment = false;
   for (const [i, line] of lines.entries()) {
     if (fenced[i]) continue;
-    const title = /^#\s+(.+)$/.exec(line)?.[1]?.trim();
+    const visible = inComment ? '' : line.split('<!--', 1)[0]!;
+    for (const [marker] of line.matchAll(/<!--|-->/g)) inComment = marker === '<!--';
+    const title = /^#\s+(.+)$/.exec(visible)?.[1]?.trim();
     if (title) titles.add(title);
+    if (titles.size >= headingLimit) break;
   }
   return [...titles].join(' · ');
 }
@@ -1758,7 +1769,16 @@ export function routeEntries(
   return out;
 }
 
-export function kbIndexMarkdown(routed: RoutedEntry[], projectName: string | null): string {
+export function kbIndexMarkdown(
+  routed: RoutedEntry[],
+  projectName: string | null,
+  rowLimit = INDEX_ROW_LIMIT,
+): string {
+  const row = (r: RoutedEntry) => {
+    const line = kbIndexLine(r.relPath, r.entry.title);
+    if (line.length <= rowLimit) return line;
+    return line.slice(0, rowLimit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+  };
   const core = routed.filter((r) => r.bucket === 'core');
   const tech = routed.filter((r) => r.bucket === 'tech_pattern');
   const anti = routed.filter((r) => r.bucket === 'anti_pattern');
@@ -1770,32 +1790,32 @@ export function kbIndexMarkdown(routed: RoutedEntry[], projectName: string | nul
 
   if (core.length > 0) {
     lines.push('## Core Files', '');
-    for (const r of core) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of core) lines.push(row(r));
     lines.push('');
   }
   if (tech.length > 0) {
     lines.push('## Tech Patterns', '');
-    for (const r of tech) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of tech) lines.push(row(r));
     lines.push('');
   }
   if (best.length > 0) {
     lines.push('## Best Practices', '');
-    for (const r of best) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of best) lines.push(row(r));
     lines.push('');
   }
   if (anti.length > 0) {
     lines.push('## Anti-Patterns', '');
-    for (const r of anti) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of anti) lines.push(row(r));
     lines.push('');
   }
   if (quick.length > 0) {
     lines.push('## Quick References', '');
-    for (const r of quick) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of quick) lines.push(row(r));
     lines.push('');
   }
   if (topic.length > 0) {
     lines.push('## Topics', '');
-    for (const r of topic) lines.push(kbIndexLine(r.relPath, r.entry.title));
+    for (const r of topic) lines.push(row(r));
     lines.push('');
   }
   return lines.join('\n');
