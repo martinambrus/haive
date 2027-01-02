@@ -120,3 +120,26 @@ it('rejects two failing Jest suites when the second header has a duration', asyn
   });
   expect(run).not.toHaveBeenCalled();
 });
+
+it.each([
+  '[sandbox run ended without an exit status: timed out after 600s]',
+  '[sandbox run ended without an exit status: SIGTERM]',
+  'ERROR: Coverage for lines (70%) does not meet global threshold (80%)',
+  'FAIL Required test coverage of 90% not reached. Total coverage: 50%',
+  'ERROR at teardown of test_a',
+  'UnhandledPromiseRejection: bad setup',
+  'Vitest caught 1 unhandled error during the test run',
+  'Jest has detected the following 1 open handle potentially keeping Jest from exiting',
+  'Jest did not exit one second after the test run has completed.',
+  '  1 error was not a part of any test',
+  '  Errors  1 error',
+])('keeps an independent failure blocking (%s)', async (failure) => {
+  const run = vi.fn(async () => ({ ran: true, passed: true, output: '=== 1 passed in 1s ===' }));
+  expect(
+    await rerunFailures('pytest', pytestFailure + '\n' + failure, run, { checkTree }),
+  ).toMatchObject({
+    classification: 'inconclusive',
+    reason: expect.any(String),
+  });
+  expect(run).not.toHaveBeenCalled();
+});

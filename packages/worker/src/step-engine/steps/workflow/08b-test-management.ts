@@ -862,7 +862,7 @@ async function runGroup(
         output: again.raw ?? again.output,
       };
     },
-    { files, command: run.command, checkTree },
+    { files, command: run.command, checkTree, exitCode: run.exitCode },
   );
   if (rerun.classification === 'flaky') {
     return { group, cmd, rerun, result: { ...result, passed: true, output: rerun.rerunOutput } };

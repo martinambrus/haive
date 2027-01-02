@@ -783,6 +783,25 @@ describe('phase5VerifyStep.apply', () => {
     expect(phase5VerifyStep.fixLoop!.evaluate(out)).toMatchObject({ blocking: true });
   });
 
+  it.each([124, 143])(
+    'refuses a timeout or signal exit %i even with a test summary',
+    async (exitCode) => {
+      ddevExec.mockResolvedValueOnce({
+        exitCode,
+        output: 'FAILED a.py::test_a\n=== 1 failed in 1s ===',
+      });
+      const out = await runApply(
+        { test: buildVerifyCommand({ runner: 'pytest' }, true) },
+        { runTest: true },
+      );
+      expect(out).toMatchObject({
+        passed: false,
+        testReruns: [{ classification: 'inconclusive', reason: expect.stringMatching(/exit/i) }],
+      });
+      expect(slotExecs()).toHaveLength(1);
+    },
+  );
+
   it('failure rerun never treats output as shell syntax', async () => {
     ddevExec.mockResolvedValueOnce({
       exitCode: 1,

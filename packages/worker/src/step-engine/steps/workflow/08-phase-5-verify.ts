@@ -590,7 +590,7 @@ async function runSlotRaw(
   cmd: SlotCommand,
   ctx: StepContext,
   handle: DdevRunnerHandle | null,
-): Promise<{ check: CheckResult; raw: string }> {
+): Promise<{ check: CheckResult; exitCode: number; raw: string }> {
   const run = await declaredNotRunnable(cmd, slot, await execSlot(cmd, ctx, handle), ctx, handle);
   const check = {
     ran: run.ran,
@@ -599,7 +599,7 @@ async function runSlotRaw(
     output: run.output,
     ...(run.ran ? {} : { note: run.note ?? `DDEV runner unavailable — ${slot} not run` }),
   };
-  return { check, raw: run.raw };
+  return { check, exitCode: run.exitCode, raw: run.raw };
 }
 
 /** The primary framework detected by 08b can belong to a different package.
@@ -610,6 +610,7 @@ async function rerunTestSlot(
   cmd: SlotCommand,
   handle: DdevRunnerHandle | null,
   raw: string,
+  exitCode: number,
   checkTree: Awaited<ReturnType<typeof captureTestTree>>,
 ): Promise<TestRerun> {
   const declared = cmd.source === 'declared';
@@ -652,7 +653,7 @@ async function rerunTestSlot(
       const again = await execSlot(filtered, ctx, handle);
       return { ran: again.ran, passed: again.exitCode === 0, output: again.raw };
     },
-    { command, checkTree },
+    { command, checkTree, exitCode },
   );
 }
 
@@ -1116,6 +1117,7 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
                 testCmd,
                 ddevHandle,
                 testRun.raw,
+                testRun.exitCode,
                 checkTree,
               );
               if (rerun.classification === 'flaky')

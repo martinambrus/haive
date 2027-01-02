@@ -163,6 +163,26 @@ function earlyStop(framework: TestFramework, text: string, command: string): str
   return null;
 }
 
+// The filtered tests cannot clear a separate reason for the process to fail.
+function otherFailure(text: string, exitCode: number): string | null {
+  if (
+    exitCode !== 1 ||
+    /ended without an exit status|\bSIG(?:KILL|TERM|SEGV|ABRT|INT)\b/i.test(text)
+  )
+    return 'The process did not finish with a normal test failure exit.';
+  for (const line of text.split('\n')) {
+    if (/\bcoverage\b/i.test(line) && /threshold|not reached|below|fail-under|not met/i.test(line))
+      return 'The run reported a coverage threshold problem.';
+    if (/open handles?|did not exit|failed to exit|still running after/i.test(line))
+      return 'The runner reported open handles or failed to exit.';
+    if (/tear[ -]?down|afterAll hook|after each hook/i.test(line))
+      return 'The run reported a teardown problem.';
+    if (/unhandled|uncaught|^\s*Errors +[1-9]|\b[1-9]\d* errors?\b/i.test(line))
+      return 'The run reported errors outside the named failures.';
+  }
+  return null;
+}
+
 // A partial digest cannot establish equality. Take the baseline per group because
 // a previous group or dependency installation may already have written files.
 export async function captureTestTree(ctx: StepContext) {
@@ -182,11 +202,13 @@ export async function rerunFailures(
   execute: (filter: TestFilter) => Promise<{ ran: boolean; passed: boolean; output: string }>,
   {
     checkTree,
+    exitCode = 1,
     files,
     limits = RERUN_LIMITS,
     command = '',
   }: {
     checkTree: () => Promise<string | null>;
+    exitCode?: number;
     files?: string[];
     limits?: typeof RERUN_LIMITS;
     command?: string;
@@ -208,6 +230,8 @@ export async function rerunFailures(
   });
   if (framework === 'playwright' && /writing actual/i.test(text))
     return inconclusive('Playwright wrote a snapshot during the first run.');
+  const other = otherFailure(text, exitCode);
+  if (other) return inconclusive(other);
   const stop = earlyStop(framework, text, command);
   if (stop) return inconclusive(stop);
   if (framework === 'jest' && count(text, /^Test Suites: +(\d+) failed\b/m) !== 1)
