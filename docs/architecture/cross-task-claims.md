@@ -49,10 +49,10 @@ Lock order. Every step waits under `boundedLockWait` (repository 1 s, later wait
 
 1. the repository advisory transaction lock (`taskClaimsLockKey`);
 2. the repository row, KEY SHARE;
-3. the caller's plan write;
-4. the step and task ownership fence (`guardClaimWrite`);
+3. the step and task ownership fence (`guardClaimWrite`);
+4. the caller's plan write;
 5. the claim row, the planning dependency rows (parking on only, the waiter's own leaf rows,
-   "Planning dependencies" below), then the overlap events, each bounded on its own (a
+   "Planning dependencies" below), then the claim facts and overlap events under a bounded wait (a
    concurrent task delete cannot pin the repository-locked transaction).
 
 The sprint plan commits with the claim in one transaction. Any other failure in the observation
@@ -491,8 +491,42 @@ column grants nothing on existing rows.
 `projectTaskClaimEvent` checks the event, receiver and repository before returning the fact
 label or announcement kind, matched paths and component names. Only tasks that shared an
 owner at publication and still belong to that owner can see the source task id, title and
-unscrubbed summary. `CROSS_TASK_ANNOUNCE_ENABLED` defaults to `false`. There is no reader
-or admin control yet, and no running task publishes or consumes these rows.
+unscrubbed summary. The source page uses the same projection with no delivery, including
+when no other task matched. It shows the original owner's subjects and links up to 20
+receivers that still share that owner. A foreign page gets only the fact or announcement
+kind, its matched subjects and an omission flag.
+
+**Host facts.** With claims enabled, the host writes these facts and their `visible`
+deliveries in the transaction that changes the claim, release or park. No agent runs.
+`CROSS_TASK_ANNOUNCE_ENABLED` defaults to `false` and remains unread.
+
+- `made` records the first claim and each new tenure, including a refresh or a successful
+  revival rotation. Under the repository key, planning, repair, refresh and continuation
+  adjustments compare the stored expected and actual paths as one set, plus named component
+  ids. Only retained additions within a tenure produce `grown`. A prediction becoming actual,
+  a truncation flag change or an unchanged retry adds nothing. Removing and later adding a
+  subject again is a new occurrence. New overlaps keep their existing pair of Activity rows.
+- A live peer receives the non-hotspot paths and named components it shares with the fact.
+  On first contact the writer also links the peer's existing `made` row for that tenure
+  when its original subjects match. It never creates a historical fact for an older claim.
+- Only a winning release insert publishes `landed` or `ended_without_landing`. Unresolved
+  waiters for the exact holder tenure also receive the stored dependency paths, even after
+  scope moves. A failed publication rolls back the release so reconciliation can retry it.
+- Proceed keeps its audit row and publishes one `proceeded` fact per park. It groups just
+  the changed edges by holder tenure and merges their paths, without taking a repository
+  lock. A failure rolls back the action. A successful replay writes nothing.
+
+`CLAIM_FACT_LIMITS` bounds each stored list to 160 paths of 1,024 JSON-encoded bytes each
+and 64 component names of 960 bytes each. A name too long is omitted whole. A cut sets
+`matchesIncomplete`. The source also sees the number omitted at publication when known.
+The writer inserts deliveries in batches of 64 in receiver order under the late lock bound.
+
+**Task history.** The owner-only, `no-store` route `GET /tasks/:id/claims/events` returns
+up to 15 projected items newest first and a task-local `nextCursor` for the next request's
+`cursor`. Another owner gets 404. The Steps tab polls the head every 30 seconds and loads
+older entries on demand, even after a task ends or with parking off. A same-owner title
+links to the peer. Summaries render through `MarkdownView`. Activity and notifications
+receive no additional rows.
 
 ## Rollback
 
