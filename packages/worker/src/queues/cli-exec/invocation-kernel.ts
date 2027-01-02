@@ -223,9 +223,12 @@ async function executeKernelBody(
       ? () => input.promptHandoff?.('provider-response')
       : undefined;
   const onProseText = (text: string) => {
-    if (text) argvResponse?.();
     cleanBuf.pushModel(text);
     void sinks.chunk('text', text);
+  };
+  const onReplyText = (text: string) => {
+    if (text) argvResponse?.();
+    onProseText(text);
   };
   // codex's app-server speaks JSON-RPC on the CLI's own stdin and stdout, so one session both drives
   // the turn and parses its output. Built before the steer forwarder, which delivers steers through
@@ -339,15 +342,15 @@ async function executeKernelBody(
   // JSONL collectors share live prose and usage plumbing; each owns its terminal contract.
   const codexCollector =
     outputFormat === 'codex-jsonl'
-      ? createCodexJsonlCollector(onProseText, toolUsage, argvResponse)
+      ? createCodexJsonlCollector(onReplyText, toolUsage, argvResponse)
       : null;
   const museCollector =
-    outputFormat === 'muse-code-jsonl' ? createMuseCodeCollector(onProseText) : null;
+    outputFormat === 'muse-code-jsonl' ? createMuseCodeCollector(onReplyText) : null;
   const jsonlCollector =
     museCollector ??
     codexCollector ??
     (outputFormat === 'antigravity-stream-json'
-      ? createAntigravityStreamCollector(onProseText, toolUsage, argvResponse)
+      ? createAntigravityStreamCollector(onReplyText, toolUsage, argvResponse)
       : null);
   const jsonlCliName = museCollector
     ? 'muse-code'

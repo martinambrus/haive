@@ -491,7 +491,7 @@ export function createStreamJsonCollector(
           replyRefused = false;
       }
       const message = record(event.message);
-      // CLI diagnostics still feed failure classification, but neither callback may signal handoff.
+      // CLI diagnostics belong in the transcript, but only a provider reply proves handoff.
       const providerReply =
         message &&
         event.error == null &&
@@ -564,7 +564,7 @@ export function createStreamJsonCollector(
           const b = block as Record<string, unknown>;
           if (b.type === 'text' && typeof b.text === 'string') {
             assistantText += b.text;
-            if (providerReply) onText?.(b.text);
+            onText?.(b.text);
           } else if (b.type === 'tool_use' && typeof b.name === 'string') {
             const toolName = b.name;
             const input = b.input as Record<string, unknown> | undefined;

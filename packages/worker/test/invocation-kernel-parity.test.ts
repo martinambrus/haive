@@ -696,13 +696,27 @@ it.each([
   },
 );
 
+const noLogin = readFileSync(
+  new URL('./fixtures/streams/claude-no-login.jsonl', import.meta.url),
+  'utf8',
+);
+
+it('keeps the Claude login diagnostic in Clean and live text without recording handoff', async () => {
+  const seen = vi.fn();
+  const diagnostic = 'Not logged in · Please run /login';
+  boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+    s.onStdoutChunk?.(noLogin);
+    return result(noLogin, 1);
+  });
+  const outcome = await production(cases[0]!.spec, [], [], 'forbid', false, seen);
+  expect(seen).not.toHaveBeenCalled();
+  expect(outcome.cleanTranscript?.segments).toMatchObject([{ kind: 'model', text: diagnostic }]);
+  expect(
+    boundary.redis.filter(([op]) => op === 'xadd').map((frame) => frame.slice(-4)),
+  ).toContainEqual(['stream', 'text', 'data', diagnostic]);
+});
+
 it.each([
-  [
-    'no login',
-    'claude-stream-json',
-    readFileSync(new URL('./fixtures/streams/claude-no-login.jsonl', import.meta.url), 'utf8'),
-    1,
-  ],
   [
     'placeholder',
     'claude-stream-json',
