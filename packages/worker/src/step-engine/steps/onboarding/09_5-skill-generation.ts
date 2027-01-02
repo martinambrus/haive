@@ -370,6 +370,7 @@ export async function collectShortFileTree(
       return true;
     },
     4,
+    (name) => name === '.haive',
   );
   const capped = files.slice(0, 150);
   const tree = capped.join('\n');

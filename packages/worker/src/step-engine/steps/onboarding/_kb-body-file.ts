@@ -1,12 +1,17 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import {
   chownNoFollow,
+  copyFileNoFollow,
   ensureDirNoFollow,
   isPathContainmentError,
   lstatNoFollow,
-  readTextNoFollow,
+  readdirNoFollow,
+  readFileNoFollow,
   relUnder,
   removeNoFollow,
+  walkFilesNoFollow,
+  writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import path from 'node:path';
 
@@ -15,6 +20,8 @@ import path from 'node:path';
  *  the spec artifacts rather than in the knowledge base itself — a draft that never
  *  reaches `apply` must not look like a published KB page. */
 export const KB_DRAFT_DIR = '.haive/kb-draft';
+export const KB_BODY_MAX_BYTES = 1024 * 1024;
+export const KB_KEEP_MAX_BYTES = 8 * 1024 * 1024;
 
 export interface KbSection {
   heading: string;
@@ -106,7 +113,7 @@ async function resolveStagedRel(
   repoPath: string,
   declared: string,
   notBefore?: Date,
-): Promise<string> {
+): Promise<{ rel: string; size: number }> {
   // The lexical gate runs FIRST and unchanged: it rejects an absolute path and any `.`/`..` segment
   // and throws this module's own error, which every caller reports per item.
   const rel = relUnder(repoPath, resolveKbBodyPath(repoPath, declared));
@@ -151,7 +158,23 @@ async function resolveStagedRel(
       'KB_BODY_STALE',
     );
   }
-  return rel;
+  return { rel, size: st.size };
+}
+
+async function readStagedBody(
+  repoPath: string,
+  declared: string,
+  notBefore: Date | undefined,
+  maxBytes: number,
+  strict: boolean,
+): Promise<string | null> {
+  const { rel } = await resolveStagedRel(repoPath, declared, notBefore);
+  const file = await readFileNoFollow(repoPath, rel, { strict, maxBytes });
+  // A prefix can be valid markdown on its own. Never publish it as the whole body.
+  if (file?.truncated) {
+    throw new KbBodyPathError('Staged body exceeds the byte limit', 'KB_BODY_TOO_LARGE');
+  }
+  return file ? file.data.toString('utf8') : null;
 }
 
 /** Read one staged body and return its sections.
@@ -164,9 +187,9 @@ export async function readKbBodyFile(
   repoPath: string,
   declared: string,
   notBefore?: Date,
+  maxBytes = KB_BODY_MAX_BYTES,
 ): Promise<KbSection[]> {
-  const rel = await resolveStagedRel(repoPath, declared, notBefore);
-  const text = await readTextNoFollow(repoPath, rel, { strict: true });
+  const text = await readStagedBody(repoPath, declared, notBefore, maxBytes, true);
   if (text === null) {
     throw new KbBodyPathError(`bodyPath declared but not written: ${declared}`, 'KB_BODY_MISSING');
   }
@@ -193,9 +216,9 @@ export async function readKbBodyText(
   repoPath: string,
   declared: string,
   notBefore?: Date,
+  maxBytes = KB_BODY_MAX_BYTES,
 ): Promise<string> {
-  const rel = await resolveStagedRel(repoPath, declared, notBefore);
-  const text = await readTextNoFollow(repoPath, rel);
+  const text = await readStagedBody(repoPath, declared, notBefore, maxBytes, false);
   if (text === null) {
     throw new KbBodyPathError(`contentPath declared but not written: ${declared}`);
   }
@@ -258,6 +281,12 @@ export async function resolveBodies<T extends WithOptionalBodyPath>(
   return { resolved, failures };
 }
 
+async function repositoryOwner(repoPath: string) {
+  const root = await lstatNoFollow(repoPath, '', { strict: true });
+  if (!root) throw new Error('Repository root could not be read');
+  return { uid: root.stats.uid, gid: root.stats.gid };
+}
+
 /** Create a directory the SANDBOXED AGENT can write into.
  *
  *  The worker runs as root and the CLI sandbox runs as uid 1000, so a plain `mkdir` here
@@ -273,7 +302,7 @@ export async function resolveBodies<T extends WithOptionalBodyPath>(
 export async function prepareAgentWritableDir(
   repoPath: string,
   relDir: string,
-  logger?: { warn: (obj: unknown, msg?: string) => void },
+  logger?: DraftLogger,
 ): Promise<void> {
   const abs = path.resolve(repoPath, relDir);
   // EMPTY it first. Body paths are deterministic (`<id>.md`), so a retry that declares a path
@@ -286,17 +315,152 @@ export async function prepareAgentWritableDir(
   await removeNoFollow(repoPath, relDir, { recursive: true });
   await ensureDirNoFollow(repoPath, relDir);
   try {
-    const owner = await lstatNoFollow(repoPath, '', { strict: true });
-    if (owner === null) throw new Error(`repository root ${repoPath} could not be read`);
-    const handOver = { uid: owner.stats.uid, gid: owner.stats.gid };
+    const handOver = await repositoryOwner(repoPath);
     // Every level we created, not just the leaf: `.haive/` is root-owned from earlier
     // steps and an unwritable parent defeats a writable child.
     for (const dir of ancestorsWithin(repoPath, abs)) {
       await chownNoFollow(repoPath, relUnder(repoPath, dir), handOver);
     }
   } catch (err) {
-    logger?.warn({ err, relDir }, 'could not hand the draft dir to the sandbox user');
+    logger?.warn(safeErrorDetails(err), 'could not hand the draft dir to the sandbox user');
   }
+}
+
+const KEPT_ROOT = '.haive/kb-kept';
+const KEPT_ATTEMPTS = 3;
+const KEPT_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+type DraftLogger = { warn: (obj: unknown, msg?: string) => void };
+
+async function pruneKbDrafts(repoPath: string, task: string, logger: DraftLogger): Promise<void> {
+  const cutoff = Date.now() - KEPT_AGE_MS;
+  const current: { rel: string; mtime: number }[] = [];
+  const warn = (err: unknown) =>
+    logger.warn(safeErrorDetails(err), 'kb: could not prune kept drafts');
+  const dirs = await readdirNoFollow(repoPath, KEPT_ROOT, { strict: true }).catch(warn);
+  if (!dirs) return;
+  for (const dir of dirs) {
+    if (!dir.isDirectory()) continue;
+    const parent = `${KEPT_ROOT}/${dir.name}`;
+    try {
+      const attempts = [];
+      for (const entry of (await readdirNoFollow(repoPath, parent, { strict: true })) ?? []) {
+        if (!entry.isDirectory()) continue;
+        const rel = `${parent}/${entry.name}`;
+        const info = await lstatNoFollow(repoPath, rel, { strict: true });
+        if (info?.kind === 'directory') attempts.push({ rel, mtime: info.stats.mtimeMs });
+      }
+      if (attempts.length && attempts.every((a) => a.mtime < cutoff)) {
+        await removeNoFollow(repoPath, parent, { recursive: true });
+      } else if (dir.name === task) {
+        current.push(...attempts);
+      }
+    } catch (err) {
+      warn(err);
+    }
+  }
+  // Reserve one of the three slots for the attempt about to be written.
+  current.sort((a, b) => b.mtime - a.mtime);
+  for (const { rel } of current.slice(KEPT_ATTEMPTS - 1)) {
+    await removeNoFollow(repoPath, rel, { recursive: true }).catch(warn);
+  }
+}
+
+interface DraftKeepResult {
+  kept: string | null;
+  skipped: { name: string; reason: 'size limit' | 'copy failed' }[];
+  incompleteListing: boolean;
+}
+
+/** The worker can replay this reply until the step is recorded. Leave staging intact
+ * for that replay. The next dispatch empties it before the agent writes again. */
+export async function keepKbDrafts(
+  repoPath: string,
+  taskId: string,
+  paths: ReadonlySet<string | undefined>,
+  logger: DraftLogger,
+  { maxFileBytes = KB_BODY_MAX_BYTES, maxTotalBytes = KB_KEEP_MAX_BYTES } = {},
+): Promise<DraftKeepResult> {
+  const result: DraftKeepResult = { kept: null, skipped: [], incompleteListing: false };
+  if (!(await readdirNoFollow(repoPath, KB_DRAFT_DIR, { strict: true }))?.length) {
+    return result;
+  }
+  const owner = await repositoryOwner(repoPath);
+  // An initial onboarding commit stages the whole tree, including both copies.
+  // The agent can write staging, so an ignore file it left there is replaced unless it is ours.
+  const ignore = `${KB_DRAFT_DIR}/.gitignore`;
+  const present = await readFileNoFollow(repoPath, ignore, { strict: false, maxBytes: 16 });
+  if (present?.data.toString('utf8') !== '*\n' || present.truncated) {
+    await writeFileNoFollow(repoPath, ignore, '*\n', {
+      mode: present ? 'replace-atomic' : 'create-exclusive',
+      owner,
+    });
+  }
+  const files = new Map<string, number>();
+  let unresolved = false;
+  for (const declared of paths) {
+    if (!declared) {
+      unresolved = true;
+      continue;
+    }
+    try {
+      const { rel, size } = await resolveStagedRel(repoPath, declared);
+      files.set(rel, size);
+    } catch (err) {
+      logger.warn(safeErrorDetails(err), 'kb: could not resolve a staged draft');
+      unresolved = true;
+    }
+  }
+  // An omitted or wrong name leaves no way to tell which file holds the failed body.
+  // Keep the known drafts first, then every other regular file except our ignore rule.
+  if (unresolved) {
+    try {
+      for await (const file of walkFilesNoFollow(repoPath, KB_DRAFT_DIR)) {
+        if (file.path !== '.gitignore') files.set(`${KB_DRAFT_DIR}/${file.path}`, file.size);
+      }
+    } catch (err) {
+      // A depth or descriptor limit must not cost us the files already found.
+      logger.warn(safeErrorDetails(err), 'kb: could not list all staged drafts');
+      result.incompleteListing = true;
+    }
+  }
+  if (!files.size) return result;
+  const hash = createHash('sha256').update(taskId).digest('hex');
+  const prefix = taskId.slice(0, 8).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const task = `${prefix}-${hash}`;
+  const kept = `${KEPT_ROOT}/${task}/${randomUUID()}`;
+  let remaining = maxTotalBytes;
+  let prepared = false;
+  for (const [rel, size] of files) {
+    const name = rel.slice(KB_DRAFT_DIR.length + 1);
+    if (size > Math.min(maxFileBytes, remaining)) {
+      result.skipped.push({ name, reason: 'size limit' });
+      continue;
+    }
+    if (!prepared) {
+      await writeFileNoFollow(repoPath, `${KEPT_ROOT}/.gitignore`, '*\n', {
+        createParents: true,
+        replaceLeafLink: true,
+        owner,
+      });
+      await pruneKbDrafts(repoPath, task, logger);
+      prepared = true;
+    }
+    try {
+      // Refuse a file that grew since the listing so the charged size covers the copy.
+      await copyFileNoFollow(repoPath, rel, repoPath, `${kept}/${name}`, {
+        createParents: true,
+        owner,
+        maxBytes: size,
+      });
+      result.kept = kept;
+      remaining -= size;
+    } catch (err) {
+      logger.warn(safeErrorDetails(err), 'kb: could not copy a staged draft');
+      result.skipped.push({ name, reason: 'copy failed' });
+    }
+  }
+  return result;
 }
 
 /** Drop the staging dir once its bodies have been filed.
@@ -309,14 +473,11 @@ export async function prepareAgentWritableDir(
  *
  *  Best-effort: a staging dir that will not delete is untidy, never a reason to fail a
  *  knowledge base that is already written. */
-export async function discardKbDrafts(
-  repoPath: string,
-  logger?: { warn: (obj: unknown, msg?: string) => void },
-): Promise<void> {
+export async function discardKbDrafts(repoPath: string, logger?: DraftLogger): Promise<void> {
   try {
     await removeNoFollow(repoPath, KB_DRAFT_DIR, { recursive: true });
   } catch (err) {
-    logger?.warn({ err }, 'could not remove the kb draft dir');
+    logger?.warn(safeErrorDetails(err), 'could not remove the kb draft dir');
   }
 }
 

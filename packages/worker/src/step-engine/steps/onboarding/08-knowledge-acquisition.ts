@@ -1,3 +1,6 @@
+import { isUtf8 } from 'node:buffer';
+import { schema } from '@haive/database';
+import { eq } from 'drizzle-orm';
 import { fencedLines } from '@haive/shared/markdown-fences';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { collapseToLine } from '@haive/shared';
@@ -53,6 +56,7 @@ import {
   KB_DRAFT_DIR,
   prepareAgentWritableDir,
   discardKbDrafts,
+  keepKbDrafts,
   resolveBodies,
 } from './_kb-body-file.js';
 import {
@@ -101,7 +105,7 @@ interface KnowledgeDetect {
   /** Transient — pre-existing KB files (from a prior orchestration) the LLM
    *  should reuse + re-place rather than regenerate. Stripped before persisting. */
   __existingKb?: ExistingKbFile[];
-  /** Section count per entry id for bodies staged in files. Just the number: `detected`
+  /** Section count per selection value for bodies staged in files. Just the number: `detected`
    *  is persisted to `detect_output`, so the sections themselves must not live here. */
   __sectionCounts?: Record<string, number>;
   /** Form-time decisions follow option order, since the agent can repeat an id. */
@@ -245,6 +249,7 @@ async function collectShortFileTree(
       return true;
     },
     4,
+    (name) => name === '.haive',
   );
   const capped = files.slice(0, 100);
   const tree = capped.join('\n');
@@ -1583,7 +1588,7 @@ async function topicRouting(
       : defaultGlobalFacets(e, detected);
     if (!hasInstalledVersionAnchor(facets, detected)) {
       logger?.info(
-        { entryId: e.id, tech: e.tech ?? null },
+        { taskStepId: ctx.taskStepId },
         'kb: kept local (no installed version to anchor a global entry)',
       );
       return null;
@@ -1593,7 +1598,7 @@ async function topicRouting(
     // permission to share a topic the person reviewed as local.
     if (!e.sections?.length) {
       ctx.logger.warn(
-        { taskStepId: ctx.taskStepId, entryId: e.id },
+        { taskStepId: ctx.taskStepId },
         'kb: could not read the staged body for the global check, keeping the topic local',
       );
       return 'failed';
@@ -1608,7 +1613,7 @@ async function topicRouting(
     const { ownRef, symRef } = refs;
     if (ownRef || symRef) {
       logger?.info(
-        { entryId: e.id, repoRef: ownRef ?? null, repoSymbol: symRef ?? null },
+        { taskStepId: ctx.taskStepId },
         "kb: kept local (depends on this repo's custom code/symbol)",
       );
       return null;
@@ -1893,12 +1898,12 @@ function stubMarkdown(title: string): string {
 /* Enrichment helpers                                                  */
 /* ------------------------------------------------------------------ */
 
-function extractEntries(llmOutput: unknown): KbEntry[] {
+function extractEntries(llmOutput: unknown) {
   return extractEntriesWithDiagnostic(llmOutput).entries;
 }
 
 function extractEntriesWithDiagnostic(llmOutput: unknown): {
-  entries: KbEntry[];
+  entries: (KbEntry & { selectionValue: string })[];
   diagnostic: KbParseDiagnostic | null;
 } {
   if (!llmOutput) return { entries: [], diagnostic: null };
@@ -1910,7 +1915,25 @@ function extractEntriesWithDiagnostic(llmOutput: unknown): {
   ) {
     source = (llmOutput as Record<string, unknown>).result;
   }
-  return parseKbEntriesWithDiagnostic(source);
+  // Keep the original id for routing and existing forms. Allocate extra choices before
+  // resolving bodies so an unreadable sibling cannot renumber a submitted selection.
+  const { entries, diagnostic } = parseKbEntriesWithDiagnostic(source);
+  const reserved = new Set(entries.map((entry) => entry.id));
+  const seen = new Set<string>();
+  let next = 1;
+  return {
+    entries: entries.map((entry) => {
+      let selectionValue = entry.id;
+      if (seen.has(entry.id)) {
+        do {
+          selectionValue = `topic-${next++}`;
+        } while (reserved.has(selectionValue));
+      }
+      seen.add(entry.id);
+      return { ...entry, selectionValue };
+    }),
+    diagnostic,
+  };
 }
 
 function confidenceColor(c?: string): 'green' | 'amber' | 'default' {
@@ -2031,7 +2054,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     );
 
     ctx.logger.info(
-      { framework, language, projectName, fileTreeLines: fileTree.split('\n').length },
+      {
+        taskStepId: ctx.taskStepId,
+        framework,
+        language,
+        fileTreeLines: fileTree.split('\n').length,
+      },
       'knowledge acquisition detect complete',
     );
     return {
@@ -2105,14 +2133,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       detected,
       entries.some(isGlobalCandidate),
     );
-    const counts: Record<string, number> = {};
+    const counts: Record<string, number> = Object.create(null);
     const bodyReadFailed: boolean[] = [];
     const globalTopics: NonNullable<KnowledgeDetect['__globalTopics']> = [];
     for (const entry of entries) {
       const {
         resolved: [topic],
       } = await resolveBodies(ctx.repoPath, [entry], notBefore);
-      if (entry.bodyPath) counts[entry.id] = topic?.sections.length ?? 0;
+      if (entry.bodyPath) counts[entry.selectionValue] = topic?.sections.length ?? 0;
       // A malformed suggestion must not prevent review of its siblings.
       const facets = omittedBody(entry)
         ? null
@@ -2187,7 +2215,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         // read in prepareForm, which records its count. Falling back to 0
         // rather than throwing: this expression failing is what took the whole step down
         // once already, and a label is not worth a failed run.
-        const sectionCount = e.sections?.length ?? detected.__sectionCounts?.[e.id] ?? 0;
+        const sectionCount =
+          e.sections?.length ?? detected.__sectionCounts?.[e.selectionValue] ?? 0;
         const sections = `${sectionCount} section${sectionCount === 1 ? '' : 's'}`;
         const detail =
           srcCount > 0
@@ -2200,13 +2229,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             ? " The global check could not be completed. If selected, Haive will try to save this topic to this repository's knowledge base only."
             : '';
         return {
-          value: e.id,
+          value: e.selectionValue,
           label: `${decision === true ? '[global] ' : ''}${codeLine(e.title)} — ${detail}${note}`,
           badge: confidenceLabel(e.confidence),
           badgeColor: confidenceColor(e.confidence),
         };
       });
-      const defaults = entries.filter((e) => e.confidence !== 'low').map((e) => e.id);
+      const defaults = entries.filter((e) => e.confidence !== 'low').map((e) => e.selectionValue);
 
       const globalNote = detected.__globalTopics?.includes(true)
         ? ' `[global]` marks proposed house standards that may be promoted to drafts in the global knowledge base, shared across projects. Topics are selected by default unless marked low confidence. If all topics have low confidence, all are selected for review.'
@@ -2342,7 +2371,27 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     let globalPromoted = 0;
 
     const selected = new Set(values.selectedTopics ?? []);
-    const chosen = entries.filter((e) => selected.has(e.id));
+    // A parked form can predate independent choices. Only its stored options tell us
+    // whether ticking the original id meant the first topic or every topic with that id.
+    const ambiguous = rawEntries.filter(
+      (e) => e.selectionValue !== e.id && selected.has(e.id) && !selected.has(e.selectionValue),
+    );
+    if (ambiguous.length) {
+      const [row] = await ctx.db
+        .select({ formSchema: schema.taskSteps.formSchema })
+        .from(schema.taskSteps)
+        .where(eq(schema.taskSteps.id, ctx.taskStepId))
+        .limit(1);
+      const form = row?.formSchema as FormSchema | null;
+      const field = form?.fields.find((f) => f.id === 'selectedTopics');
+      if (field?.type === 'multi-select') {
+        const byValue = Map.groupBy(field.options, (option) => option.value);
+        for (const e of ambiguous) {
+          if ((byValue.get(e.id)?.length ?? 0) > 1) selected.add(e.selectionValue);
+        }
+      }
+    }
+    const chosen = entries.filter((e) => selected.has(e.selectionValue));
     const isTickedReroute = (p: KbPlacement) =>
       isGlobalRoutedPlacement(p) && rerouteSet.has(p.path);
     const hasCandidates =
@@ -2358,14 +2407,22 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     let citationScanFailed = false;
     let formBodyFailed = false;
     const topicLabel = (entry: KbEntry) => `${codeLine(entry.title)} (${codeLine(entry.id)})`;
+    const draftPaths = new Set<string | undefined>();
+    const keepDraft = (item: { bodyPath?: string }) => {
+      if (typeof item.bodyPath === 'string' && item.bodyPath) draftPaths.add(item.bodyPath);
+    };
     const omitted: string[] = [];
     const unreadable: string[] = [];
     for (const { item } of entryBodies.failures) {
-      if (!selected.has(item.id)) continue;
+      if (!selected.has(item.selectionValue)) continue;
+      draftPaths.add(item.bodyPath);
       if (omittedBody(item)) omitted.push(topicLabel(item));
       else unreadable.push(topicLabel(item));
     }
-    for (const { item } of updateBodies.failures) unreadable.push(codeLine(item.title));
+    for (const { item } of updateBodies.failures) {
+      draftPaths.add(item.bodyPath);
+      unreadable.push(codeLine(item.title));
+    }
     const notSaved: string[] = [];
     await ensureDirNoFollow(ctx.repoPath, KB_DIR);
 
@@ -2458,18 +2515,23 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       const src = existingByPath.get(existingKbKey(u.path));
       if (!src) {
         unknownPaths.push(u.path);
+        keepDraft(u);
         notSaved.push(
           `Haive has not saved the update ${codeLine(u.title)} because the page path is unknown.`,
         );
         continue;
       }
       const dest = routePlacement(u) ?? src.relPath;
-      if (!sanitizeKbRelPath(dest).ok) continue;
       const blocked = (reason: string) => {
+        keepDraft(u);
         notSaved.push(
           `Haive has not saved the update to ${codeLine(src.relPath)} because ${reason}.`,
         );
       };
+      if (!sanitizeKbRelPath(dest).ok) {
+        blocked('the local path was refused');
+        continue;
+      }
       // The form offered a move of the original bytes. An update must neither
       // rewrite that source in place nor put another page into its slot.
       if (rerouteSources.has(src.relPath) || resumed.has(src.relPath)) {
@@ -2534,7 +2596,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           const safe = sanitizeKbRelPath(rel);
           if (!safe.ok || !safe.normalized.startsWith(`${LEGACY_IMPORT_SUBDIR}/`)) {
             ctx.logger.warn(
-              { path: merged, dest },
+              { taskStepId: ctx.taskStepId },
               'kb: refusing to delete a merged source outside the legacy import dir',
             );
             continue;
@@ -2568,6 +2630,22 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       );
     };
 
+    // Both destinations store text. Replacement decoding would lose the source bytes
+    // as soon as the move removed the original, including from the recovery journal.
+    const readMoveSource = async (relPath: string) => {
+      const file = await readFileNoFollow(ctx.repoPath, `${KB_DIR}/${relPath}`, { strict: true });
+      if (!file || file.truncated || file.data.length !== file.size)
+        throw new Error('Incomplete KB page read');
+      if (!isUtf8(file.data)) {
+        handledSrc.add(relPath);
+        notes.push(
+          `Haive did not move ${codeLine(relPath)} because it is not valid UTF-8. The original remains in place.`,
+        );
+        return null;
+      }
+      return file.data.toString('utf8');
+    };
+
     // 1b. Placements: move the (accurate) existing file verbatim to its slot, OR
     //     re-route a now-global file to the cross-repo KB and delete it locally.
     for (const p of placements) {
@@ -2589,8 +2667,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         // otherwise keep it local (fall through to the re-place branch below).
         let content: string;
         try {
-          const routed = await readTextNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
-          if (routed === null) throw new Error('unreadable, or reached through a link');
+          const routed = await readMoveSource(src.relPath);
+          if (routed === null) continue;
           content = routed;
         } catch (err) {
           ctx.logger.warn(
@@ -2685,9 +2763,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         ctx.logger.info(
           {
             path: src.relPath,
-            repoRef: ownRef ?? null,
-            repoSymbol: symRef ?? null,
-            tech: tech ?? null,
+            taskStepId: ctx.taskStepId,
           },
           'kb re-route kept local (repo-specific code/symbol or no installed version anchor)',
         );
@@ -2701,8 +2777,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         continue;
       }
       try {
-        const content = await readTextNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
-        if (content === null) throw new Error('unreadable, or reached through a link');
+        const content = await readMoveSource(src.relPath);
+        if (content === null) continue;
         const destPath = path.join(kbDir, dest);
         // Written first, deleted second — the ordering the comment above this loop exists for: a
         // failed write must leave the one surviving copy of that knowledge where it is.
@@ -2803,6 +2879,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         chosen.filter((e) => localChosen.has(e)),
         failedPromotions,
         (entry) => {
+          keepDraft(entry);
           notSaved.push(
             `Haive has not saved ${topicLabel(entry)} because another topic was selected for the same page.`,
           );
@@ -2825,7 +2902,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         const checked = sanitizeKbRelPath(relPath);
         if (!checked.ok) {
           for (const topic of page) refused.add(topic);
-          ctx.logger.warn({ relPath, reason: checked.reason }, 'kb gap entry refused');
+          ctx.logger.warn(
+            { taskStepId: ctx.taskStepId, reason: checked.reason },
+            'kb gap entry refused',
+          );
           return;
         }
         // `create-exclusive` IS the "preserve an existing file" rule — race-free, no separate probe,
@@ -2847,7 +2927,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
                   `Haive has not saved ${topicLabel(entry)} because ${codeLine(relPath)} is already in use.`,
                 );
             }
-            ctx.logger.info({ relPath }, 'kb gap entry skipped — preserving existing file');
+            ctx.logger.info(
+              { taskStepId: ctx.taskStepId },
+              'kb gap entry skipped — preserving existing file',
+            );
             return 'exists';
           }
           // One refused entry must not discard the others, the same per-item rule the loops above
@@ -2880,6 +2963,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       // Report every saved topic in selection order even when several share one page.
       for (const r of routed) {
         const relPath = saved.get(r);
+        if (relPath === undefined) keepDraft(r.entry);
         if (relPath) {
           written.push({ id: r.entry.id, filePath: path.join(kbDir, relPath), source: 'llm' });
         } else if (refused.has(r)) {
@@ -2986,9 +3070,38 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     // The drafts have been filed; keep them only when something could not be read, since
     // that is the one case where the files on disk are the evidence a human needs and a
     // retry re-runs the whole mining pass anyway.
+    const bodyFailed = omitted.length > 0 || unreadable.length > 0;
     // A topic named as not saved keeps its staged body too: it is the only copy of its text.
-    const draftsKept = bodyFailures.length > 0 || notSaved.length > 0;
-    if (!draftsKept) await discardKbDrafts(ctx.repoPath, ctx.logger);
+    const draftsKept = bodyFailed || notSaved.length > 0;
+    if (draftsKept) {
+      try {
+        const { kept, skipped, incompleteListing } = await keepKbDrafts(
+          ctx.repoPath,
+          ctx.taskId,
+          draftPaths,
+          ctx.logger,
+        );
+        if (kept) notes.push(`Haive kept the staged drafts in ${code(kept)}.`);
+        if (skipped.length) {
+          const names = skipped.map(({ name, reason }) => `${codeLine(name)} (${reason})`);
+          notes.push(`Haive has not kept ${names.join(', ')}.`);
+        }
+        if (incompleteListing) notes.push('Haive could not list all staged drafts.');
+        if (skipped.length || incompleteListing) {
+          notes.push(
+            `Copy any missing files from ${code(KB_DRAFT_DIR)} before the next dispatch of 08 or 09_2 clears it.`,
+          );
+        }
+      } catch (err) {
+        ctx.logger.warn(
+          { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+          'kb: could not set drafts aside',
+        );
+        notes.push(
+          `Haive could not set the drafts aside. Copy any files in ${code(KB_DRAFT_DIR)} before the next dispatch of 08 or 09_2 clears it.`,
+        );
+      }
+    } else await discardKbDrafts(ctx.repoPath, ctx.logger);
     await recovery.finish();
 
     if (unknownPaths.length > 0) {

@@ -257,9 +257,33 @@ it("moves a file whose body the task's own kept draft already holds", async () =
   expect(out.removedPaths).toEqual([removed]);
 });
 
+it('sets aside a journal with invalid UTF-8 even when replacement decoding would parse', async () => {
+  const bad = Buffer.from(
+    JSON.stringify({ version: 1, files: [{ path: rel, body: 'Café' }] }),
+    'latin1',
+  );
+  await mkdir(path.dirname(journalFile()), { recursive: true });
+  await writeFile(journalFile(), bad);
+  await run([]);
+  expect(h.clear).not.toHaveBeenCalled();
+  expect(await present(kbFile())).toBe(false);
+  expect(await readFile(journalFile() + '.unusable')).toEqual(bad);
+});
+
 it('leaves no journal behind when nothing was re-routed', async () => {
   await run([]);
   expect(await readJournal()).toBeNull();
+});
+
+it('does not prune a literal replacement character when the local bytes are invalid UTF-8', async () => {
+  const { restoreKbReroutes } =
+    await import('../src/step-engine/steps/onboarding/_kb-reroute-recovery.js');
+  const recovery = await restoreKbReroutes(repo, taskId);
+  await recovery.rememberReroute(rel, '# Caf\ufffd\n');
+  await mkdir(path.dirname(kbFile()), { recursive: true });
+  await writeFile(kbFile(), Buffer.from('# Café\n', 'latin1'));
+  await recovery.finish();
+  expect((await readJournal())?.files).toMatchObject([{ path: rel, body: '# Caf\ufffd\n' }]);
 });
 
 it('keeps a body while a different file holds its path, and drops it once the file matches', async () => {

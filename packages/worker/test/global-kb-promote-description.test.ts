@@ -97,6 +97,20 @@ describe('promoteToGlobalKbDraft and the description', () => {
     expect(stored()[0]!.motivation).toEqual({ findingId: TASK });
   });
 
+  it('logs only task identity and safe error details when a promotion fails', async () => {
+    const { db } = setup();
+    h.gdb = {
+      transaction: async () => {
+        throw Object.assign(new Error('private database text'), { code: 'EIO' });
+      },
+    };
+    expect(await promoteToGlobalKbDraft(db, promotion, log)).toBeNull();
+    expect(log.warn).toHaveBeenCalledWith(
+      { taskId: TASK, name: 'Error', code: 'EIO' },
+      expect.stringMatching(/promotion failed/),
+    );
+  });
+
   it('stores it as one capped line', async () => {
     const { db, stored } = setup();
     await promoteToGlobalKbDraft(

@@ -493,6 +493,7 @@ async function collectFileTree(repoPath: string): Promise<string> {
       return true;
     },
     4,
+    (name) => name === '.haive',
   );
   // Cap at 500 lines to keep prompt reasonable
   const capped = files.slice(0, 500);

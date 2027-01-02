@@ -5,6 +5,7 @@ import {
   lutimes,
   mkdir,
   mkdtemp,
+  open as fsOpen,
   readdir,
   readFile,
   rm,
@@ -216,6 +217,31 @@ describe('fs-safe write primitives', () => {
         reason: 'not-regular-file',
       });
       await expect(stat(path.join(root, 'capped.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('refuses a source that grows past maxBytes while it is copied', async () => {
+      // The size check reads the stat once; a writer can keep appending after it.
+      const probe = await fsOpen(path.join(root, 'src/a.txt'));
+      const proto = Object.getPrototypeOf(probe) as {
+        stat: (...args: unknown[]) => Promise<unknown>;
+      };
+      await probe.close();
+      const real = proto.stat;
+      const spy = vi.spyOn(proto, 'stat').mockImplementation(async function (
+        this: unknown,
+        ...args: unknown[]
+      ) {
+        const stats = (await real.apply(this, args)) as { size: number };
+        return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { size: 1 });
+      });
+      try {
+        await expect(
+          copyFileNoFollow(root, 'src/a.txt', root, 'grown.txt', { maxBytes: 2 }),
+        ).rejects.toSatisfy((err: unknown) => isPathContainmentError(err));
+        await expect(stat(path.join(root, 'grown.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        spy.mockRestore();
+      }
     });
 
     it('throws for an empty destination rel and for a parent-escaping one', async () => {

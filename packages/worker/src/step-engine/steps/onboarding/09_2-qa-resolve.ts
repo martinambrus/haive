@@ -1,3 +1,4 @@
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { kbFilesPrompt } from './_kb-prompt.js';
 import {
   fencedAgentBlock,
@@ -545,9 +546,9 @@ export const knowledgeQaResolveStep: StepDefinition<
         staged++;
         answers.push({ ...a, proposedWrite: { relPath: w.relPath, section: w.section, content } });
       } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
+        const reason = safeErrorMessage(err);
         ctx.logger.warn(
-          { question: a.question, reason },
+          { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
           'qa-resolve: staged section could not be read',
         );
         unanswered.push({

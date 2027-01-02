@@ -134,6 +134,7 @@ async function collectShortFileTree(
       return true;
     },
     4,
+    (name) => name === '.haive',
   );
   const capped = files.slice(0, 100);
   const tree = capped.join('\n');

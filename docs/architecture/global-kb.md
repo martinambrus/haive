@@ -585,11 +585,17 @@ the only pending copy of the earlier page.
 Step 08 writes every move, placement and gap page exclusively (`create-exclusive`) into a slot it
 has reserved, and never replaces a page the person did not tick; a destination already holding the
 same bytes completes a half-done move. Only a ticked source keeps its original bytes against an
-agent update. A staged draft is discarded only when its content was saved somewhere. Anything else
+agent update. Step 08 clears staging only if all selected topics and updates were saved. Any failure
 (an occupied or reserved destination, a second update with different content, a refused or unknown
 path, a second suggestion for one slot, a failed write) is listed as not saved, with its own
-reason, and its draft is kept. A later dispatch still empties `.haive/kb-draft`, so a kept draft
-lasts until then.
+reason. Step 08 copies unsaved drafts and failed bodies for selected
+topics or automatic updates to the directory named in the note under `.haive/kb-kept/`. If a
+failed body has no resolvable path, 08 considers every regular file in staging. Staged bodies
+over 1 MiB are refused on read and copy. Each keep copies up to 8 MiB in total and the note
+names files skipped for size.
+Staging stays available for replay until the next 08 or 09_2 dispatch. A failed copy warns
+about that deadline. Each keep retains the newest three attempts for the task and removes
+tasks whose newest attempt is over 30 days old. Onboarding reset removes all kept drafts.
 
 A Retry (step 08 or 11) purges only the promoted drafts nobody edited. `clearTaskPromotedDrafts`
 deletes those whose `updated_at` still equals `created_at`: a person's edit bumps it (the API's
@@ -645,7 +651,7 @@ at the end of a successful apply: for a consumed entry, and for an entry whose f
 same article again (a deduped or failed promotion kept it, or a Retry restored it and nothing
 re-routed it; a link or directory at the path keeps its entry). The journal file is removed once
 no entry is left. Onboarding reset does not prune it: inside `.haive/` reset owns
-only `.haive/install.json`. The cost is one original-body copy per re-routed file whose draft is
+only `.haive/install.json` and `.haive/kb-kept/`. The cost is one original-body copy per re-routed file whose draft is
 still pending, agent-readable under writable `.haive`; it is never staged as an agent body.
 Existing failures that predate the journal cannot be reconstructed from it. Rollback must retain
 this recovery path and journals until affected onboarding tasks no longer need Retry; reverting

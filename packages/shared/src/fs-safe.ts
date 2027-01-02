@@ -877,6 +877,10 @@ export async function copyFileNoFollow(
       for (;;) {
         const { bytesRead } = await src.read(buf, 0, buf.length, pos);
         if (bytesRead === 0) break;
+        // The size check above read one stat; a writer can keep appending after it.
+        if (opts.maxBytes !== undefined && pos + bytesRead > opts.maxBytes) {
+          throw new PathContainmentError('not-regular-file', srcAnchor, srcRel, srcRel);
+        }
         let written = 0;
         while (written < bytesRead) {
           const res = await dest.write(buf, written, bytesRead - written, pos + written);
