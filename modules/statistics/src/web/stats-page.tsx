@@ -377,6 +377,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
   const [reportRetry, setReportRetry] = useState(0);
   const [steps, setSteps] = useState<StatsSteps | null>(null);
   const [toolUsage, setToolUsage] = useState<StatsToolUsage | null>(null);
+  const [tabFailures, setTabFailures] = useState<Partial<Record<Tab, StatsQueryParams>>>({});
   const [filesRead, setFilesRead] = useState<StatsFilesRead | null>(null);
   const [filesReadFailed, setFilesReadFailed] = useState(false);
   const [changeSize, setChangeSize] = useState<{
@@ -509,47 +510,62 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
   }, [params]);
 
   useEffect(() => {
-    if (!params) return;
+    if (!params || tabFailures[tab] === params) return;
     let cancelled = false;
+    const fail = () => {
+      if (!cancelled) setTabFailures((previous) => ({ ...previous, [tab]: params }));
+    };
     if (tab === 'reliability' && !reliability) {
       getStatsReliability(api, params)
         .then((d) => !cancelled && setReliability(d))
-        .catch(() => undefined);
+        .catch(fail);
     }
     if (tab === 'quality' && !quality) {
       getStatsQuality(api, params)
         .then((d) => !cancelled && setQuality(d))
-        .catch(() => undefined);
+        .catch(fail);
     }
     if (tab === 'estimates' && !estimates) {
       getStatsEstimates(api, params)
         .then((d) => !cancelled && setEstimates(d))
-        .catch(() => undefined);
+        .catch(fail);
     }
     if (tab === 'plan' && !plan) {
       getStatsPlan(api, params)
         .then((d) => !cancelled && setPlan(d))
-        .catch(() => undefined);
+        .catch(fail);
     }
     if (tab === 'time' && !taskTime) {
       getStatsTaskTime(api, params)
         .then((d) => !cancelled && setTaskTime(d))
-        .catch(() => undefined);
+        .catch(fail);
     }
     if (tab === 'steps' && !steps) {
       getStatsSteps(api, params)
         .then((d) => !cancelled && setSteps(d))
-        .catch(() => undefined);
+        .catch(fail);
     }
     if (tab === 'tools' && !toolUsage) {
       getStatsToolUsage(api, params)
         .then((d) => !cancelled && setToolUsage(d))
-        .catch(() => undefined);
+        .catch(fail);
     }
     return () => {
       cancelled = true;
     };
-  }, [tab, params, reliability, quality, estimates, plan, taskTime, steps, toolUsage]);
+  }, [
+    api,
+    tab,
+    params,
+    reliability,
+    quality,
+    estimates,
+    plan,
+    taskTime,
+    steps,
+    toolUsage,
+    tabFailures,
+  ]);
 
   useEffect(() => {
     if (
@@ -596,6 +612,31 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
     setFilesRead(null);
     setFilesReadFailed(false);
   }, [params]);
+
+  const tabPending = (key: Tab) => (
+    <div className="text-sm text-neutral-400">
+      {params && tabFailures[key] === params ? (
+        <>
+          <p>The statistics for this tab could not be loaded.</p>
+          <button
+            type="button"
+            className="mt-2 underline"
+            onClick={() =>
+              setTabFailures((previous) => {
+                const next = { ...previous };
+                delete next[key];
+                return next;
+              })
+            }
+          >
+            Retry
+          </button>
+        </>
+      ) : (
+        'Loading...'
+      )}
+    </div>
+  );
 
   const cd = summary?.costDisplay ?? null;
   const money = (usd: number) => (cd ? formatCost(usd, cd) : `$${usd.toFixed(2)}`);
@@ -1071,7 +1112,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               </CardDescription>
             </CardHeader>
             {!taskTime ? (
-              <div className="text-sm text-neutral-400">Loading...</div>
+              tabPending('time')
             ) : taskTime.taskCount === 0 ? (
               <p className="text-sm text-neutral-400">No agent ran for any task in this window.</p>
             ) : (
@@ -1163,7 +1204,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
       {tab === 'steps' && (
         <>
           {!steps ? (
-            <div className="text-sm text-neutral-400">Loading...</div>
+            tabPending('steps')
           ) : (
             <>
               <Card>
@@ -1459,7 +1500,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
       {tab === 'tools' && (
         <>
           {!toolUsage ? (
-            <div className="text-sm text-neutral-400">Loading...</div>
+            tabPending('tools')
           ) : (
             <>
               <Card>
@@ -1817,7 +1858,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
             </CardDescription>
           </CardHeader>
           {!plan ? (
-            <div className="text-sm text-neutral-400">Loading...</div>
+            tabPending('plan')
           ) : plan.totals.nodes === 0 ? (
             <p className="text-sm text-neutral-400">No plan nodes for this scope.</p>
           ) : (
@@ -1931,7 +1972,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
             </CardDescription>
           </CardHeader>
           {!reliability ? (
-            <div className="text-sm text-neutral-400">Loading...</div>
+            tabPending('reliability')
           ) : (
             <>
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
@@ -2033,7 +2074,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
             <CardDescription>{quality?.caveat ?? 'What the reviewers raised.'}</CardDescription>
           </CardHeader>
           {!quality ? (
-            <div className="text-sm text-neutral-400">Loading...</div>
+            tabPending('quality')
           ) : quality.totals.findings === 0 ? (
             <p className="text-sm text-neutral-400">
               No review findings were recorded in this window.
@@ -2148,7 +2189,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
             </CardDescription>
           </CardHeader>
           {!estimates ? (
-            <div className="text-sm text-neutral-400">Loading...</div>
+            tabPending('estimates')
           ) : estimates.summary.taskCount === 0 ? (
             <p className="text-sm text-neutral-400">
               No completed task in this window carries an AI estimate.
